@@ -1060,29 +1060,6 @@ export const WarrantyForm: React.FC<WarrantyFormProps> = ({
         </div>
       </div>
 
-      {/* Quick Actions Bar */}
-      <div className="flex items-center justify-between mb-6 pb-2">
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={handleFillSample}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-lg transition-colors cursor-pointer"
-          >
-            <Sparkles className="w-3.5 h-3.5 text-blue-600" />
-            Fill Sample Data
-          </button>
-          <button
-            type="button"
-            onClick={handleReset}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs text-slate-500 hover:text-slate-800 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
-            title="Clear form"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            Clear
-          </button>
-        </div>
-      </div>
-
       <form onSubmit={handleSubmit} noValidate className="space-y-6">
         {/* ============================================================ */}
         {/* STEP 1: CHOOSE LETTER TYPE FIRST                             */}
@@ -1156,24 +1133,44 @@ export const WarrantyForm: React.FC<WarrantyFormProps> = ({
         {/* STEP 2: CUSTOMER ADDRESS WITH AUTO-SUGGEST                    */}
         {/* ============================================================ */}
         <div>
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-2.5">
-            <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+            <div className="flex items-center gap-3 shrink-0">
               <div className="w-10 h-10 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
                 <User className="w-5 h-5 stroke-[2.2]" />
               </div>
               <div>
-                <label htmlFor="customerAddress" className="block text-sm font-bold text-slate-800">
+                <label htmlFor="customerAddress" className="block text-sm font-bold text-slate-800 whitespace-nowrap">
                   Customer Address <span className="text-red-500">*</span>
                 </label>
               </div>
             </div>
 
-            <div className="flex items-center gap-2 self-start sm:self-auto">
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={handleFillSample}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-blue-600" />
+                Fill Sample Data
+              </button>
+              <button
+                type="button"
+                onClick={handleReset}
+                className="inline-flex items-center gap-1 px-2 py-1.5 text-xs text-slate-500 hover:text-slate-800 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                title="Clear form"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                Clear
+              </button>
+            </div>
+
+            <div className="flex items-center shrink-0">
               {/* AI Quick Extract Button */}
               <button
                 type="button"
                 onClick={() => setIsAiBoxOpen(true)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-xl border transition-all cursor-pointer shadow-2xs select-none bg-gradient-to-r from-blue-50 to-indigo-50 text-blue-700 hover:text-blue-800 border-blue-200/90 hover:border-blue-300 hover:bg-blue-100/70"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-xl border transition-all cursor-pointer shadow-2xs select-none bg-gradient-to-r from-blue-50 to-indigo-50 text-blue-700 hover:text-blue-800 border-blue-200/90 hover:border-blue-300 hover:bg-blue-100/70 whitespace-nowrap"
                 title="Extract customer, orders, and items using Gemini AI"
               >
                 <Sparkles className="w-3.5 h-3.5 text-blue-600" />
