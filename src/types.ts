@@ -49,9 +49,15 @@ export interface LetterWordingOverrides {
   signatoryCompany?: string;
 }
 
-export type ReferenceTypeOption = 'projectName' | 'companyName' | 'customerName';
+export type ReferenceTypeOption =
+  | 'projectName'
+  | 'companyName'
+  | 'customerName'
+  | 'designation'
+  | 'theManager';
 export type PoInvoiceTypeOption = 'PO' | 'Invoice';
 export type NoteOption = 'withoutNote' | 'withNote';
+export type MultiOrderMode = 'single' | 'byProject' | 'combined';
 
 export interface WarrantyFormData {
   letterType: WarrantyLetterType;
@@ -65,6 +71,14 @@ export interface WarrantyFormData {
   poInvoiceType?: PoInvoiceTypeOption;
   noteOption?: NoteOption;
   noteContent?: string;
+
+  // Multi-order letter generation fields (for Common Warranty Certificate)
+  multiOrderMode?: MultiOrderMode;
+  selectedProjectName?: string;
+  allPoNumbers?: string[];
+  allInvoiceNumbers?: string[];
+  orderDateRange?: string;
+  groupBySeries?: boolean;
 
   // Structured product rows
   items: ProductItemRow[];

@@ -11,8 +11,20 @@ export function parseCustomerAddress(rawAddress: string) {
       customerName: 'Mr./Ms. [Customer Name]',
       designation: '[Designation]',
       companyName: '[Company Name]',
+      projectName: '',
       companyAddress: '[Company Address]',
       formattedLines: ['Mr./Ms. [Customer Name]', '[Designation]', '[Company Name]', '[Company Address]'],
+    };
+  }
+
+  if (lines[0].toLowerCase() === 'the manager') {
+    return {
+      customerName: 'The Manager',
+      designation: '',
+      companyName: lines[1] || 'The Manager',
+      projectName: lines.find((l) => /project\b/i.test(l)) || '',
+      companyAddress: lines.slice(2).join(', '),
+      formattedLines: lines,
     };
   }
 
@@ -21,6 +33,7 @@ export function parseCustomerAddress(rawAddress: string) {
       customerName: lines[0],
       designation: '',
       companyName: lines[0],
+      projectName: '',
       companyAddress: '',
       formattedLines: lines,
     };
@@ -31,6 +44,7 @@ export function parseCustomerAddress(rawAddress: string) {
       customerName: lines[0],
       designation: '',
       companyName: lines[0],
+      projectName: '',
       companyAddress: lines[1],
       formattedLines: lines,
     };
@@ -44,6 +58,7 @@ export function parseCustomerAddress(rawAddress: string) {
         customerName: lines[0],
         designation: lines[1],
         companyName: lines[2],
+        projectName: '',
         companyAddress: lines[2],
         formattedLines: lines,
       };
@@ -52,6 +67,7 @@ export function parseCustomerAddress(rawAddress: string) {
         customerName: lines[0],
         designation: '',
         companyName: lines[0],
+        projectName: lines.find((l) => /project\b/i.test(l)) || '',
         companyAddress: lines.slice(1).join(', '),
         formattedLines: lines,
       };
@@ -59,10 +75,12 @@ export function parseCustomerAddress(rawAddress: string) {
   }
 
   // 4 or more lines
+  const projMatch = lines.find((l) => /project\b/i.test(l)) || '';
   return {
     customerName: lines[0],
     designation: lines[1],
     companyName: lines[2],
+    projectName: projMatch,
     companyAddress: lines.slice(3).join(', '),
     formattedLines: lines,
   };

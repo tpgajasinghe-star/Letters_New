@@ -48,6 +48,11 @@ export const AiCustomerExtractor: React.FC<AiCustomerExtractorProps> = ({
   }, [isOpen]);
 
   const processFile = (file: File) => {
+    if (files.length >= 20) {
+      setError('Maximum 20 files can be uploaded at a time.');
+      return;
+    }
+
     const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
     const isImage = file.type.startsWith('image/');
 
@@ -77,7 +82,7 @@ export const AiCustomerExtractor: React.FC<AiCustomerExtractorProps> = ({
           sizeFormatted: sizeStr,
           rawSize: cleanBase64.length,
         };
-        setFiles((prev) => [...prev, newFile]);
+        setFiles((prev) => (prev.length < 20 ? [...prev, newFile] : prev));
         setError(null);
       }
     };
@@ -109,7 +114,13 @@ export const AiCustomerExtractor: React.FC<AiCustomerExtractorProps> = ({
   const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const selectedFiles = e.target.files;
     if (selectedFiles && selectedFiles.length > 0) {
-      Array.from(selectedFiles).forEach(processFile);
+      const remainingSlots = 20 - files.length;
+      if (remainingSlots <= 0) {
+        setError('Maximum 20 files reached.');
+        e.target.value = '';
+        return;
+      }
+      Array.from(selectedFiles).slice(0, remainingSlots).forEach(processFile);
     }
     e.target.value = '';
   };
@@ -134,90 +145,111 @@ export const AiCustomerExtractor: React.FC<AiCustomerExtractorProps> = ({
 
     setIsExtracting(true);
     setError(null);
-    setExtractProgress('Analyzing with Gemini 3.8 Flash...');
 
     try {
-      // Vercel serverless request body safe limit: ~3.5MB base64 per request
-      const MAX_BATCH_BYTES = 3.5 * 1024 * 1024;
-      let finalOrders: ParsedOrder[] = [];
+      const rawCollectedOrders: ParsedOrder[] = [];
       let primaryDetails: ParsedCustomerDetails | null = null;
 
-      const filePayloads = files.map((f) => ({
-        name: f.name,
-        mimeType: f.mimeType,
-        base64: f.base64,
-      }));
-
-      const totalFileBytes = filePayloads.reduce((acc, f) => acc + f.base64.length, 0);
-
-      if (totalFileBytes <= MAX_BATCH_BYTES) {
-        // Send single request
+      // 1. If text is provided, analyze text
+      if (trimmedText) {
+        setExtractProgress(files.length > 0 ? 'Analyzing pasted email text...' : 'Analyzing text with AI...');
         const res = await parseCustomerWithAi({
-          text: trimmedText || undefined,
-          files: filePayloads.length > 0 ? filePayloads : undefined,
+          text: trimmedText,
+        });
+        if (res.orders && res.orders.length > 0) {
+          rawCollectedOrders.push(...res.orders);
+        } else if (res.customerName || res.customerAddress || res.poNumber || res.invoiceNumber) {
+          rawCollectedOrders.push({
+            customerName: res.customerName || '',
+            designation: res.designation || '',
+            companyName: res.companyName || '',
+            projectName: res.projectName || '',
+            customerAddress: res.customerAddress || res.locationAddress || '',
+            poNumber: res.poNumber || '',
+            invoiceNumber: res.invoiceNumber || '',
+            date: res.date || '',
+            items: res.items || [],
+          });
+        }
+        if (!primaryDetails) primaryDetails = res;
+      }
+
+      // 2. Process attached files one-by-one with exact progress indicator
+      for (let i = 0; i < files.length; i++) {
+        const file = files[i];
+        setExtractProgress(`Processing ${i + 1} of ${files.length}: "${file.name}"...`);
+        const res = await parseCustomerWithAi({
+          files: [
+            {
+              name: file.name,
+              mimeType: file.mimeType,
+              base64: file.base64,
+            },
+          ],
         });
 
         if (res.orders && res.orders.length > 0) {
-          finalOrders = res.orders;
+          rawCollectedOrders.push(...res.orders);
         } else if (res.customerName || res.customerAddress || res.poNumber || res.invoiceNumber) {
-          finalOrders = [
-            {
-              customerName: res.customerName || '',
-              designation: res.designation || '',
-              companyName: res.companyName || '',
-              projectName: res.projectName || '',
-              customerAddress: res.customerAddress || res.locationAddress || '',
-              poNumber: res.poNumber || '',
-              invoiceNumber: res.invoiceNumber || '',
-              date: res.date || '',
-              items: res.items || [],
-            },
-          ];
-        }
-        primaryDetails = res;
-      } else {
-        // Multi-file batching: send files in safe chunks under 3.5MB so payload limit is never exceeded
-        let currentBatch: typeof filePayloads = [];
-        let currentBytes = 0;
-        let batchIndex = 0;
-
-        for (let i = 0; i < filePayloads.length; i++) {
-          const file = filePayloads[i];
-          if (currentBatch.length > 0 && currentBytes + file.base64.length > MAX_BATCH_BYTES) {
-            batchIndex++;
-            setExtractProgress(`Processing batch ${batchIndex}...`);
-            const res = await parseCustomerWithAi({
-              text: batchIndex === 1 ? trimmedText : undefined,
-              files: currentBatch,
-            });
-            if (res.orders) finalOrders.push(...res.orders);
-            if (!primaryDetails) primaryDetails = res;
-            currentBatch = [];
-            currentBytes = 0;
-          }
-          currentBatch.push(file);
-          currentBytes += file.base64.length;
-        }
-
-        if (currentBatch.length > 0) {
-          batchIndex++;
-          setExtractProgress(`Processing final batch...`);
-          const res = await parseCustomerWithAi({
-            text: finalOrders.length === 0 ? trimmedText : undefined,
-            files: currentBatch,
+          rawCollectedOrders.push({
+            customerName: res.customerName || '',
+            designation: res.designation || '',
+            companyName: res.companyName || '',
+            projectName: res.projectName || '',
+            customerAddress: res.customerAddress || res.locationAddress || '',
+            poNumber: res.poNumber || '',
+            invoiceNumber: res.invoiceNumber || '',
+            date: res.date || '',
+            items: res.items || [],
           });
-          if (res.orders) finalOrders.push(...res.orders);
-          if (!primaryDetails) primaryDetails = res;
         }
+        if (!primaryDetails) primaryDetails = res;
       }
 
-      if (finalOrders.length === 0 && !primaryDetails) {
+      if (rawCollectedOrders.length === 0 && !primaryDetails) {
         throw new Error('No customer or order details could be detected in the provided input.');
       }
 
-      // If primaryDetails wasn't populated from response, generate from first order
-      if (!primaryDetails && finalOrders.length > 0) {
-        const first = finalOrders[0];
+      // 3. Strict Deduplication by PO / Invoice Number across 1 to 20 orders
+      const seenOrderKeys = new Set<string>();
+      const deduplicatedOrders: ParsedOrder[] = [];
+
+      for (const ord of rawCollectedOrders) {
+        const poKey = ord.poNumber?.trim().toLowerCase();
+        const invKey = ord.invoiceNumber?.trim().toLowerCase();
+        const dedupKey = [poKey, invKey].filter(Boolean).join('::');
+
+        if (dedupKey && seenOrderKeys.has(dedupKey)) {
+          // Merge items into existing order if new order has extra items
+          const existing = deduplicatedOrders.find(
+            (o) => [o.poNumber?.trim().toLowerCase(), o.invoiceNumber?.trim().toLowerCase()].filter(Boolean).join('::') === dedupKey
+          );
+          if (existing && ord.items && ord.items.length > 0) {
+            existing.items = [...(existing.items || []), ...ord.items];
+          }
+          continue;
+        }
+
+        if (dedupKey) seenOrderKeys.add(dedupKey);
+        deduplicatedOrders.push({ ...ord });
+      }
+
+      // Deduplicate items inside each order
+      for (const ord of deduplicatedOrders) {
+        if (ord.items && ord.items.length > 0) {
+          const seenItemKeys = new Set<string>();
+          ord.items = ord.items.filter((it) => {
+            const itKey = `${(it.itemCode || '').trim().toLowerCase()}__${(it.description || '').trim().toLowerCase()}`;
+            if (seenItemKeys.has(itKey)) return false;
+            seenItemKeys.add(itKey);
+            return true;
+          });
+        }
+      }
+
+      // If primaryDetails wasn't fully populated from response, generate from first order
+      if ((!primaryDetails || !primaryDetails.customerName) && deduplicatedOrders.length > 0) {
+        const first = deduplicatedOrders[0];
         primaryDetails = {
           customerName: first.customerName,
           designation: first.designation,
@@ -238,12 +270,12 @@ export const AiCustomerExtractor: React.FC<AiCustomerExtractorProps> = ({
             first.projectName,
             first.customerAddress,
           ].filter(Boolean).join('\n'),
-          orders: finalOrders,
+          orders: deduplicatedOrders,
         };
       }
 
       onSuccess({
-        orders: finalOrders,
+        orders: deduplicatedOrders,
         primaryDetails: primaryDetails!,
       });
 

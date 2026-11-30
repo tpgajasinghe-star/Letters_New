@@ -7,22 +7,16 @@ import {
   resolveLetterContent,
   splitStyledSpans,
 } from './letterContent';
+import { cleanDescriptionForLetter } from './seriesGrouping';
 
 /**
- * Formats the first column "Product Description",
- * combining Item Code ("I Code") and Item Description if both are provided.
+ * Formats the first column "Product Description" (clean product type without raw item codes).
  */
 export function formatProductDescription(item: Partial<WarrantyTableRow & { productFamily?: string }>): string {
   const code = item.itemCode?.trim();
   const desc = (item.description || item.productType || '').trim();
-
-  if (code && desc) {
-    if (desc.toLowerCase().startsWith(code.toLowerCase())) {
-      return desc;
-    }
-    return `${code} - ${desc}`;
-  }
-  return desc || code || '[Product Description]';
+  const cleaned = cleanDescriptionForLetter(desc, code);
+  return cleaned || desc || '[Product Description]';
 }
 
 /**

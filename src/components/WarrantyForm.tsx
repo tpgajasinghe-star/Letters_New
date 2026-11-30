@@ -1,14 +1,15 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { User, Package, Calendar, Send, Sparkles, AlertCircle, RotateCcw, Plus, Trash2, FileText, Building2, HelpCircle, CheckCircle2, RefreshCw } from 'lucide-react';
-import { WarrantyFormData, ProductItemRow, ReferenceTypeOption, PoInvoiceTypeOption, NoteOption, ParsedCustomerDetails, ParsedOrder } from '../types';
+import { User, Package, Calendar, Send, Sparkles, AlertCircle, RotateCcw, Plus, Trash2, FileText, Building2, HelpCircle, CheckCircle2, RefreshCw, CheckSquare, Square, Layers, Layers2, ToggleLeft, ToggleRight, Check } from 'lucide-react';
+import { WarrantyFormData, ProductItemRow, ReferenceTypeOption, PoInvoiceTypeOption, NoteOption, ParsedCustomerDetails, ParsedOrder, MultiOrderMode } from '../types';
 import { CatalogItem, CatalogMatch } from '../utils/warrantyRules';
 import { IndexedCatalogItem, getCachedCatalog, loadCatalogItems, matchOrderItemToCatalog } from '../utils/catalogSearch';
 import { CustomerRecord, IndexedCustomerRecord, getCachedCustomers, loadCustomerRecords, refreshCustomerRecords, CustomerRecordItem } from '../utils/customerSearch';
 import { ProductDescriptionAutocomplete } from './ProductDescriptionAutocomplete';
 import { CustomerAutocomplete } from './CustomerAutocomplete';
 import { AiCustomerExtractor, AiExtractorResult } from './AiCustomerExtractor';
-import { parseCustomerAddress } from '../utils/templateParser';
+import { parseCustomerAddress, formatDateForCertificate } from '../utils/templateParser';
 import { parseCustomerWithAi, isUnstructuredCustomerRecord } from '../utils/customerExtractor';
+import { groupItemsBySeries, deduplicateItems } from '../utils/seriesGrouping';
 
 interface WarrantyFormProps {
   formData: WarrantyFormData;
@@ -40,6 +41,10 @@ export const WarrantyForm: React.FC<WarrantyFormProps> = ({
   const [availableOrders, setAvailableOrders] = useState<CustomerRecord[]>([]);
   const [selectedOrderIndex, setSelectedOrderIndex] = useState<number>(0);
   const [activeOrderItems, setActiveOrderItems] = useState<CustomerRecordItem[]>([]);
+  const [multiOrderMode, setMultiOrderMode] = useState<MultiOrderMode>(() => formData.multiOrderMode || 'single');
+  const [selectedProjectName, setSelectedProjectName] = useState<string>(() => formData.selectedProjectName || '');
+  const [checkedOrderIndices, setCheckedOrderIndices] = useState<number[]>([]);
+  const [groupBySeries, setGroupBySeries] = useState<boolean>(() => formData.groupBySeries !== false);
   const [hasManuallyEditedReference, setHasManuallyEditedReference] = useState(false);
   const [isAiExtractingDropdown, setIsAiExtractingDropdown] = useState(false);
   const [isAiBoxOpen, setIsAiBoxOpen] = useState(false);
@@ -63,6 +68,115 @@ export const WarrantyForm: React.FC<WarrantyFormProps> = ({
     successTimeoutRef.current = setTimeout(() => {
       setAiSuccessMessage(null);
     }, 4500);
+  };
+
+  const computeOrdersSummary = (orders: CustomerRecord[]) => {
+    const poNumbers: string[] = [];
+    const invoiceNumbers: string[] = [];
+    const dates: string[] = [];
+
+    for (const ord of orders) {
+      if (ord.poNumber?.trim()) {
+        const p = ord.poNumber.trim();
+        if (!poNumbers.includes(p)) poNumbers.push(p);
+      }
+      if (ord.invoiceNumber?.trim()) {
+        const inv = ord.invoiceNumber.trim();
+        if (!invoiceNumbers.includes(inv)) invoiceNumbers.push(inv);
+      }
+      if (ord.date?.trim()) {
+        const d = ord.date.trim();
+        if (!dates.includes(d)) dates.push(d);
+      }
+    }
+
+    let dateRange = '';
+    if (dates.length === 1) {
+      dateRange = formatDateForCertificate(dates[0]);
+    } else if (dates.length > 1) {
+      const sorted = [...dates].sort();
+      const d1 = formatDateForCertificate(sorted[0]);
+      const d2 = formatDateForCertificate(sorted[sorted.length - 1]);
+      dateRange = `${d1} to ${d2}`;
+    }
+
+    return { poNumbers, invoiceNumbers, dateRange };
+  };
+
+  const projectGroups = React.useMemo(() => {
+    const map = new Map<string, { projectName: string; orderIndices: number[] }>();
+    availableOrders.forEach((ord, idx) => {
+      const pName = ord.projectName?.trim() || 'General / No Project';
+      if (!map.has(pName)) {
+        map.set(pName, { projectName: pName, orderIndices: [] });
+      }
+      map.get(pName)!.orderIndices.push(idx);
+    });
+    return Array.from(map.values());
+  }, [availableOrders]);
+
+  const applyMultiOrderSelection = (
+    mode: MultiOrderMode,
+    orderIdx: number,
+    projName: string,
+    checkedIndices: number[],
+    allOrders: CustomerRecord[] = availableOrders
+  ) => {
+    if (allOrders.length === 0) return;
+
+    if (mode === 'single') {
+      const ord = allOrders[orderIdx] || allOrders[0];
+      const po = ord.poNumber?.trim() || '';
+      const inv = ord.invoiceNumber?.trim() || '';
+      const dateDisplay = ord.date ? formatDateForCertificate(ord.date) : '';
+
+      setActiveOrderItems(ord.items || []);
+      onChange({
+        multiOrderMode: 'single',
+        selectedProjectName: ord.projectName?.trim() || '',
+        poInvoiceType: po ? 'PO' : (inv ? 'Invoice' : poInvoiceType),
+        poNumber: po || inv,
+        allPoNumbers: po ? [po] : [],
+        allInvoiceNumbers: inv ? [inv] : [],
+        orderDateRange: dateDisplay,
+      });
+    } else if (mode === 'byProject') {
+      const targetProj = projName || projectGroups[0]?.projectName || 'General / No Project';
+      const projIndices = projectGroups.find((g) => g.projectName === targetProj)?.orderIndices || [];
+      const projOrders = allOrders
+        .map((ord, idx) => ({ ord, idx }))
+        .filter(({ idx }) => projIndices.includes(idx) && checkedIndices.includes(idx))
+        .map((x) => x.ord);
+
+      const summary = computeOrdersSummary(projOrders);
+      const items = projOrders.flatMap((o) => o.items || []);
+      setActiveOrderItems(items);
+
+      onChange({
+        multiOrderMode: 'byProject',
+        selectedProjectName: targetProj === 'General / No Project' ? '' : targetProj,
+        poInvoiceType: summary.poNumbers.length > 0 ? 'PO' : 'Invoice',
+        poNumber: summary.poNumbers[0] || summary.invoiceNumbers[0] || '',
+        allPoNumbers: summary.poNumbers,
+        allInvoiceNumbers: summary.invoiceNumbers,
+        orderDateRange: summary.dateRange,
+      });
+    } else if (mode === 'combined') {
+      const checkedOrders = allOrders.filter((_, idx) => checkedIndices.includes(idx));
+      const summary = computeOrdersSummary(checkedOrders);
+      const items = checkedOrders.flatMap((o) => o.items || []);
+      setActiveOrderItems(items);
+
+      onChange({
+        multiOrderMode: 'combined',
+        selectedProjectName: '',
+        poInvoiceType: summary.poNumbers.length > 0 ? 'PO' : 'Invoice',
+        poNumber: summary.poNumbers[0] || summary.invoiceNumbers[0] || '',
+        allPoNumbers: summary.poNumbers,
+        allInvoiceNumbers: summary.invoiceNumbers,
+        orderDateRange: summary.dateRange,
+      });
+    }
   };
 
   const applyExtractedDetails = (data: ParsedCustomerDetails, successMsg?: string) => {
@@ -154,12 +268,16 @@ export const WarrantyForm: React.FC<WarrantyFormProps> = ({
     if (selectedCustomer || hasManuallyEditedReference) return;
     const parsed = parseCustomerAddress(formData.customerAddress);
     let autoRef = '';
-    if (referenceType === 'projectName') {
-      autoRef = parsed.companyName || parsed.customerName || '';
+    if (referenceType === 'theManager') {
+      autoRef = 'The Manager';
+    } else if (referenceType === 'projectName') {
+      autoRef = parsed.projectName || '';
     } else if (referenceType === 'customerName') {
-      autoRef = parsed.customerName || '';
+      autoRef = parsed.customerName && parsed.customerName !== 'Mr./Ms. [Customer Name]' ? parsed.customerName : '';
+    } else if (referenceType === 'designation') {
+      autoRef = parsed.designation && parsed.designation !== '[Designation]' ? parsed.designation : '';
     } else {
-      autoRef = parsed.companyName || parsed.customerName || '';
+      autoRef = parsed.companyName && parsed.companyName !== '[Company Name]' ? parsed.companyName : '';
     }
     if (autoRef && autoRef !== formData.referenceName) {
       onChange({ referenceName: autoRef });
@@ -265,57 +383,82 @@ export const WarrantyForm: React.FC<WarrantyFormProps> = ({
 
   const handleSelectOrder = (index: number) => {
     setSelectedOrderIndex(index);
-    const ord = availableOrders[index];
-    if (!ord) return;
-
-    setActiveOrderItems(ord.items || []);
-
-    let targetPoInvoiceType: PoInvoiceTypeOption = poInvoiceType;
-    let targetPoNumber = formData.poNumber || '';
-
-    if (ord.poNumber?.trim()) {
-      targetPoInvoiceType = 'PO';
-      targetPoNumber = ord.poNumber.trim();
-    } else if (ord.invoiceNumber?.trim()) {
-      targetPoInvoiceType = 'Invoice';
-      targetPoNumber = ord.invoiceNumber.trim();
-    } else if (ord.refNumber?.trim()) {
-      targetPoNumber = ord.refNumber.trim();
-      if (ord.refType === 'Invoice' || ord.refType === 'PO') {
-        targetPoInvoiceType = ord.refType;
-      }
-    }
-
-    onChange({
-      poInvoiceType: targetPoInvoiceType,
-      poNumber: targetPoNumber,
-    });
-
+    applyMultiOrderSelection('single', index, selectedProjectName, checkedOrderIndices);
     if (errors.poNumber) {
       setErrors((prev) => ({ ...prev, poNumber: undefined }));
     }
   };
 
+  const handleToggleOrderCheck = (index: number) => {
+    const nextChecked = checkedOrderIndices.includes(index)
+      ? checkedOrderIndices.filter((i) => i !== index)
+      : [...checkedOrderIndices, index];
+
+    setCheckedOrderIndices(nextChecked);
+    applyMultiOrderSelection(multiOrderMode, selectedOrderIndex, selectedProjectName, nextChecked);
+    if (errors.poNumber) {
+      setErrors((prev) => ({ ...prev, poNumber: undefined }));
+    }
+  };
+
+  const handleSelectAllOrders = () => {
+    const all = availableOrders.map((_, i) => i);
+    setCheckedOrderIndices(all);
+    applyMultiOrderSelection(multiOrderMode, selectedOrderIndex, selectedProjectName, all);
+  };
+
+  const handleClearAllOrders = () => {
+    setCheckedOrderIndices([]);
+    applyMultiOrderSelection(multiOrderMode, selectedOrderIndex, selectedProjectName, []);
+  };
+
+  const handleSelectProject = (proj: string) => {
+    setSelectedProjectName(proj);
+    applyMultiOrderSelection('byProject', selectedOrderIndex, proj, checkedOrderIndices);
+    if (errors.poNumber) {
+      setErrors((prev) => ({ ...prev, poNumber: undefined }));
+    }
+  };
+
+  const handleMultiOrderModeChange = (mode: MultiOrderMode) => {
+    setMultiOrderMode(mode);
+    applyMultiOrderSelection(mode, selectedOrderIndex, selectedProjectName, checkedOrderIndices);
+  };
+
   const handleAutoFillItemsFromOrder = () => {
     if (!activeOrderItems || activeOrderItems.length === 0) return;
 
-    const matchedRows: ProductItemRow[] = activeOrderItems.map((ordItem) => {
-      const matchResult = matchOrderItemToCatalog(ordItem, catalog);
-      return {
-        itemCode: matchResult.itemCode,
-        description: matchResult.description,
-        productBrand: matchResult.productBrand,
-        warrantyPeriod: matchResult.warrantyPeriod,
-        qty: ordItem.qty || '',
-        isUnmatched: !matchResult.matched,
-      };
-    });
+    const rows = groupBySeries
+      ? groupItemsBySeries(activeOrderItems, catalog)
+      : deduplicateItems(activeOrderItems, catalog);
 
-    onChange({ items: matchedRows });
+    onChange({ items: rows });
     if (errors.items) {
       setErrors((prev) => ({ ...prev, items: undefined }));
     }
-    showAiSuccessToast(`✨ Auto-filled ${matchedRows.length} items from order!`);
+    showAiSuccessToast(
+      `✨ Auto-filled & deduplicated ${rows.length} items (${groupBySeries ? 'Grouped by Series' : 'Individual items'})!`
+    );
+  };
+
+  const handleToggleGroupBySeries = () => {
+    const nextGroupBySeries = !groupBySeries;
+    setGroupBySeries(nextGroupBySeries);
+
+    if (activeOrderItems && activeOrderItems.length > 0 && formData.items && formData.items.length > 0) {
+      const rows = nextGroupBySeries
+        ? groupItemsBySeries(activeOrderItems, catalog)
+        : deduplicateItems(activeOrderItems, catalog);
+      onChange({ groupBySeries: nextGroupBySeries, items: rows });
+    } else {
+      onChange({ groupBySeries: nextGroupBySeries });
+    }
+
+    showAiSuccessToast(
+      nextGroupBySeries
+        ? 'Group by Series ON: Modular Switches and MCBs consolidated'
+        : 'Group by Series OFF: Showing individual deduplicated items'
+    );
   };
 
   const handleAiExtractorSuccess = (result: AiExtractorResult) => {
@@ -340,6 +483,11 @@ export const WarrantyForm: React.FC<WarrantyFormProps> = ({
 
       setAvailableOrders(mappedOrders);
       setSelectedOrderIndex(0);
+      const allIndices = mappedOrders.map((_, i) => i);
+      setCheckedOrderIndices(allIndices);
+
+      const firstProj = mappedOrders[0].projectName?.trim() || 'General / No Project';
+      setSelectedProjectName(firstProj);
       setActiveOrderItems(mappedOrders[0].items || []);
 
       if (mappedOrders[0].items && mappedOrders[0].items.length > 0) {
@@ -350,17 +498,9 @@ export const WarrantyForm: React.FC<WarrantyFormProps> = ({
             !formData.items[0].description?.trim() &&
             !formData.items[0].itemCode?.trim());
         if (hasOnlyBlank) {
-          const autoRows: ProductItemRow[] = mappedOrders[0].items.map((ordItem) => {
-            const matchResult = matchOrderItemToCatalog(ordItem, catalog);
-            return {
-              itemCode: matchResult.itemCode,
-              description: matchResult.description,
-              productBrand: matchResult.productBrand,
-              warrantyPeriod: matchResult.warrantyPeriod,
-              qty: ordItem.qty || '',
-              isUnmatched: !matchResult.matched,
-            };
-          });
+          const autoRows = groupBySeries
+            ? groupItemsBySeries(mappedOrders[0].items, catalog)
+            : deduplicateItems(mappedOrders[0].items, catalog);
           onChange({ items: autoRows });
         }
       }
@@ -375,9 +515,15 @@ export const WarrantyForm: React.FC<WarrantyFormProps> = ({
     setSelectedCustomer(primaryRecord);
     setAvailableOrders(orders);
     setSelectedOrderIndex(0);
-    setActiveOrderItems(primaryRecord.items || []);
+    const allIndices = orders.map((_, i) => i);
+    setCheckedOrderIndices(allIndices);
 
-    // 1. Populate Customer Address cleanly in order: customerName, designation, companyName, projectName, customerAddress
+    const firstProj = orders[0].projectName?.trim() || 'General / No Project';
+    setSelectedProjectName(firstProj);
+
+    const hasCustomerName = Boolean(primaryRecord.customerName?.trim());
+
+    // 1. Populate Customer Address cleanly in order: customerName (or "The Manager"), designation, companyName, projectName, customerAddress
     const addrLines: string[] = [];
     const addUnique = (val?: string) => {
       const trimmed = val?.trim();
@@ -387,7 +533,13 @@ export const WarrantyForm: React.FC<WarrantyFormProps> = ({
       }
     };
 
-    addUnique(primaryRecord.customerName);
+    if (!hasCustomerName) {
+      // Default to "The Manager" above Company Name when no individual customerName exists
+      addrLines.push('The Manager');
+    } else {
+      addUnique(primaryRecord.customerName);
+    }
+
     addUnique(primaryRecord.designation);
     addUnique(primaryRecord.companyName);
     addUnique(primaryRecord.projectName);
@@ -402,21 +554,24 @@ export const WarrantyForm: React.FC<WarrantyFormProps> = ({
 
     const cleanAddress = addrLines.join('\n');
 
-    // 2. Set reference type and name based on priority: projectName -> companyName -> customerName
+    // 2. Set reference type and name: default to 'theManager' if no individual customerName exists
     let bestRefType: ReferenceTypeOption = 'companyName';
     let bestRefName = '';
-    if (primaryRecord.projectName?.trim()) {
-      bestRefType = 'projectName';
-      bestRefName = primaryRecord.projectName.trim();
-    } else if (primaryRecord.companyName?.trim()) {
-      bestRefType = 'companyName';
-      bestRefName = primaryRecord.companyName.trim();
+    if (!hasCustomerName) {
+      bestRefType = 'theManager';
+      bestRefName = 'The Manager';
     } else if (primaryRecord.customerName?.trim()) {
       bestRefType = 'customerName';
       bestRefName = primaryRecord.customerName.trim();
+    } else if (primaryRecord.companyName?.trim()) {
+      bestRefType = 'companyName';
+      bestRefName = primaryRecord.companyName.trim();
+    } else if (primaryRecord.projectName?.trim()) {
+      bestRefType = 'projectName';
+      bestRefName = primaryRecord.projectName.trim();
     }
 
-    // 3. PO or Invoice auto-fill (for Letter Type 2 or saved in state)
+    // 3. PO or Invoice auto-fill (for single order)
     let targetPoInvoiceType: PoInvoiceTypeOption = poInvoiceType;
     let targetPoNumber = formData.poNumber || '';
     if (primaryRecord.refType === 'PO' || primaryRecord.refType === 'Invoice') {
@@ -438,7 +593,14 @@ export const WarrantyForm: React.FC<WarrantyFormProps> = ({
       referenceName: bestRefName,
       poInvoiceType: targetPoInvoiceType,
       poNumber: targetPoNumber,
+      multiOrderMode: 'single',
+      allPoNumbers: targetPoNumber && targetPoInvoiceType === 'PO' ? [targetPoNumber] : [],
+      allInvoiceNumbers: targetPoNumber && targetPoInvoiceType === 'Invoice' ? [targetPoNumber] : [],
+      orderDateRange: primaryRecord.date ? formatDateForCertificate(primaryRecord.date) : '',
+      groupBySeries: groupBySeries,
     };
+
+    setActiveOrderItems(primaryRecord.items || []);
 
     if (primaryRecord.items && primaryRecord.items.length > 0) {
       const hasOnlyBlank =
@@ -448,17 +610,9 @@ export const WarrantyForm: React.FC<WarrantyFormProps> = ({
           !formData.items[0].description?.trim() &&
           !formData.items[0].itemCode?.trim());
       if (hasOnlyBlank) {
-        formUpdates.items = primaryRecord.items.map((ordItem) => {
-          const matchResult = matchOrderItemToCatalog(ordItem, catalog);
-          return {
-            itemCode: matchResult.itemCode,
-            description: matchResult.description,
-            productBrand: matchResult.productBrand,
-            warrantyPeriod: matchResult.warrantyPeriod,
-            qty: ordItem.qty || '',
-            isUnmatched: !matchResult.matched,
-          };
-        });
+        formUpdates.items = groupBySeries
+          ? groupItemsBySeries(primaryRecord.items, catalog)
+          : deduplicateItems(primaryRecord.items, catalog);
       }
     }
 
@@ -472,8 +626,7 @@ export const WarrantyForm: React.FC<WarrantyFormProps> = ({
       items: formUpdates.items ? undefined : prev.items,
     }));
 
-    // Smart AI Auto-Extract on Dropdown Selection:
-    // Check if the selected record has raw/unstructured email content and no items yet
+    // Smart AI Auto-Extract on Dropdown Selection
     if (isUnstructuredCustomerRecord(primaryRecord) && (!primaryRecord.items || primaryRecord.items.length === 0)) {
       setIsAiExtractingDropdown(true);
       try {
@@ -497,7 +650,7 @@ export const WarrantyForm: React.FC<WarrantyFormProps> = ({
           '✨ Address & PO details automatically extracted with AI'
         );
       } catch {
-        // If the API call fails or is unavailable, fail silently and keep the already-populated fallback fields intact
+        // fail silently
       } finally {
         setIsAiExtractingDropdown(false);
       }
@@ -509,7 +662,6 @@ export const WarrantyForm: React.FC<WarrantyFormProps> = ({
       letterType: type,
     };
 
-    // If switching to Letter Type 2, auto-select PO/Invoice and fill number if customer was selected
     if (type === 'po_certificate' && selectedCustomer) {
       if (selectedCustomer.refType === 'PO' || selectedCustomer.refType === 'Invoice') {
         update.poInvoiceType = selectedCustomer.refType;
@@ -526,29 +678,33 @@ export const WarrantyForm: React.FC<WarrantyFormProps> = ({
   const handleReferenceTypeChange = (newRefType: ReferenceTypeOption) => {
     let nextName = '';
 
-    // If a suggested customer was selected, swap the reference input to that record's field if available
-    if (selectedCustomer) {
+    if (newRefType === 'theManager') {
+      nextName = 'The Manager';
+    } else if (selectedCustomer) {
       if (newRefType === 'projectName' && selectedCustomer.projectName?.trim()) {
         nextName = selectedCustomer.projectName.trim();
       } else if (newRefType === 'companyName' && selectedCustomer.companyName?.trim()) {
         nextName = selectedCustomer.companyName.trim();
       } else if (newRefType === 'customerName' && selectedCustomer.customerName?.trim()) {
         nextName = selectedCustomer.customerName.trim();
+      } else if (newRefType === 'designation' && selectedCustomer.designation?.trim()) {
+        nextName = selectedCustomer.designation.trim();
       }
-    }
-
-    // Fallback if no selected customer or the field wasn't available
-    if (!nextName) {
+    } else {
+      // Fallback if manual entry
       const parsed = parseCustomerAddress(formData.customerAddress);
-      if (newRefType === 'projectName') {
-        nextName = parsed.companyName || parsed.customerName || '';
-      } else if (newRefType === 'customerName') {
-        nextName = parsed.customerName || '';
-      } else {
-        nextName = parsed.companyName || parsed.customerName || '';
+      if (newRefType === 'projectName' && parsed.projectName?.trim()) {
+        nextName = parsed.projectName.trim();
+      } else if (newRefType === 'customerName' && parsed.customerName && parsed.customerName !== 'Mr./Ms. [Customer Name]') {
+        nextName = parsed.customerName.trim();
+      } else if (newRefType === 'companyName' && parsed.companyName && parsed.companyName !== '[Company Name]') {
+        nextName = parsed.companyName.trim();
+      } else if (newRefType === 'designation' && parsed.designation?.trim()) {
+        nextName = parsed.designation.trim();
       }
     }
 
+    // Critical reactive fix: if no record exists for this radio option, value is set to empty ""
     setHasManuallyEditedReference(false);
     onChange({
       referenceType: newRefType,
@@ -647,7 +803,11 @@ export const WarrantyForm: React.FC<WarrantyFormProps> = ({
     setSelectedCustomer(null);
     setAvailableOrders([]);
     setSelectedOrderIndex(0);
+    setCheckedOrderIndices([]);
     setActiveOrderItems([]);
+    setMultiOrderMode('single');
+    setSelectedProjectName('');
+    setGroupBySeries(true);
     onChange({
       customerAddress: '',
       date: new Date().toISOString().split('T')[0],
@@ -655,6 +815,12 @@ export const WarrantyForm: React.FC<WarrantyFormProps> = ({
       referenceName: '',
       poInvoiceType: 'PO',
       poNumber: '',
+      multiOrderMode: 'single',
+      selectedProjectName: '',
+      allPoNumbers: [],
+      allInvoiceNumbers: [],
+      orderDateRange: '',
+      groupBySeries: true,
       noteOption: 'withoutNote',
       noteContent: '',
       items: [{ description: '', productBrand: '', warrantyPeriod: '', qty: '' }],
@@ -664,8 +830,13 @@ export const WarrantyForm: React.FC<WarrantyFormProps> = ({
   };
 
   const getRefPlaceholder = () => {
+    if (referenceType === 'theManager') return 'The Manager';
+    if (!formData.referenceName?.trim()) {
+      return 'No record found — please enter manually';
+    }
     if (referenceType === 'projectName') return 'e.g. Grand Horizon Towers Project';
     if (referenceType === 'customerName') return 'e.g. Mr. Kasun Rajapaksha';
+    if (referenceType === 'designation') return 'e.g. Project Director / Chief Engineer';
     return 'e.g. Apex Construction & Engineering (Pvt) Ltd';
   };
 
@@ -909,16 +1080,16 @@ export const WarrantyForm: React.FC<WarrantyFormProps> = ({
               1st Paragraph Reference <span className="text-red-500">*</span>
             </label>
             <p className="text-xs text-slate-500">
-              Choose which entity name to reference in the opening paragraph of the letter:
+              Choose which recipient entity to address in the opening paragraph of the letter:
             </p>
           </div>
 
-          {/* Three Radio Buttons */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+          {/* Five Recipient Addressing Radio Buttons */}
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
             <label
-              onClick={() => handleReferenceTypeChange('projectName')}
-              className={`flex items-center gap-2.5 p-3 rounded-xl border-2 cursor-pointer transition-all select-none ${
-                referenceType === 'projectName'
+              onClick={() => handleReferenceTypeChange('theManager')}
+              className={`flex items-center gap-2 p-3 rounded-xl border-2 cursor-pointer transition-all select-none ${
+                referenceType === 'theManager'
                   ? 'border-blue-600 bg-blue-50/60 shadow-xs'
                   : 'border-slate-200 bg-white hover:border-slate-300'
               }`}
@@ -926,17 +1097,17 @@ export const WarrantyForm: React.FC<WarrantyFormProps> = ({
               <input
                 type="radio"
                 name="refTypeRadio"
-                value="projectName"
-                checked={referenceType === 'projectName'}
-                onChange={() => handleReferenceTypeChange('projectName')}
-                className="h-4 w-4 text-blue-600 border-slate-300 focus:ring-blue-500"
+                value="theManager"
+                checked={referenceType === 'theManager'}
+                onChange={() => handleReferenceTypeChange('theManager')}
+                className="h-4 w-4 text-blue-600 border-slate-300 focus:ring-blue-500 shrink-0"
               />
-              <span className="font-bold text-xs text-slate-900">Project Name</span>
+              <span className="font-bold text-xs text-slate-900 truncate">The Manager</span>
             </label>
 
             <label
               onClick={() => handleReferenceTypeChange('companyName')}
-              className={`flex items-center gap-2.5 p-3 rounded-xl border-2 cursor-pointer transition-all select-none ${
+              className={`flex items-center gap-2 p-3 rounded-xl border-2 cursor-pointer transition-all select-none ${
                 referenceType === 'companyName'
                   ? 'border-blue-600 bg-blue-50/60 shadow-xs'
                   : 'border-slate-200 bg-white hover:border-slate-300'
@@ -948,14 +1119,14 @@ export const WarrantyForm: React.FC<WarrantyFormProps> = ({
                 value="companyName"
                 checked={referenceType === 'companyName'}
                 onChange={() => handleReferenceTypeChange('companyName')}
-                className="h-4 w-4 text-blue-600 border-slate-300 focus:ring-blue-500"
+                className="h-4 w-4 text-blue-600 border-slate-300 focus:ring-blue-500 shrink-0"
               />
-              <span className="font-bold text-xs text-slate-900">Company Name</span>
+              <span className="font-bold text-xs text-slate-900 truncate">Company Name</span>
             </label>
 
             <label
               onClick={() => handleReferenceTypeChange('customerName')}
-              className={`flex items-center gap-2.5 p-3 rounded-xl border-2 cursor-pointer transition-all select-none ${
+              className={`flex items-center gap-2 p-3 rounded-xl border-2 cursor-pointer transition-all select-none ${
                 referenceType === 'customerName'
                   ? 'border-blue-600 bg-blue-50/60 shadow-xs'
                   : 'border-slate-200 bg-white hover:border-slate-300'
@@ -967,13 +1138,51 @@ export const WarrantyForm: React.FC<WarrantyFormProps> = ({
                 value="customerName"
                 checked={referenceType === 'customerName'}
                 onChange={() => handleReferenceTypeChange('customerName')}
-                className="h-4 w-4 text-blue-600 border-slate-300 focus:ring-blue-500"
+                className="h-4 w-4 text-blue-600 border-slate-300 focus:ring-blue-500 shrink-0"
               />
-              <span className="font-bold text-xs text-slate-900">Customer Name</span>
+              <span className="font-bold text-xs text-slate-900 truncate">Customer Name</span>
+            </label>
+
+            <label
+              onClick={() => handleReferenceTypeChange('designation')}
+              className={`flex items-center gap-2 p-3 rounded-xl border-2 cursor-pointer transition-all select-none ${
+                referenceType === 'designation'
+                  ? 'border-blue-600 bg-blue-50/60 shadow-xs'
+                  : 'border-slate-200 bg-white hover:border-slate-300'
+              }`}
+            >
+              <input
+                type="radio"
+                name="refTypeRadio"
+                value="designation"
+                checked={referenceType === 'designation'}
+                onChange={() => handleReferenceTypeChange('designation')}
+                className="h-4 w-4 text-blue-600 border-slate-300 focus:ring-blue-500 shrink-0"
+              />
+              <span className="font-bold text-xs text-slate-900 truncate">Designation</span>
+            </label>
+
+            <label
+              onClick={() => handleReferenceTypeChange('projectName')}
+              className={`flex items-center gap-2 p-3 rounded-xl border-2 cursor-pointer transition-all select-none ${
+                referenceType === 'projectName'
+                  ? 'border-blue-600 bg-blue-50/60 shadow-xs'
+                  : 'border-slate-200 bg-white hover:border-slate-300'
+              }`}
+            >
+              <input
+                type="radio"
+                name="refTypeRadio"
+                value="projectName"
+                checked={referenceType === 'projectName'}
+                onChange={() => handleReferenceTypeChange('projectName')}
+                className="h-4 w-4 text-blue-600 border-slate-300 focus:ring-blue-500 shrink-0"
+              />
+              <span className="font-bold text-xs text-slate-900 truncate">Project Name</span>
             </label>
           </div>
 
-          {/* Editable text input for reference name */}
+          {/* Editable text input for reference name with reactive watermark */}
           <div>
             <div className="relative">
               <input
@@ -1003,7 +1212,7 @@ export const WarrantyForm: React.FC<WarrantyFormProps> = ({
         </div>
 
         {/* ============================================================ */}
-        {/* STEP 4: 2ND PARAGRAPH REFERENCE (PO OR INVOICE)              */}
+        {/* STEP 4: 2ND PARAGRAPH REFERENCE & DYNAMIC MULTI-ORDER OPTIONS */}
         {/* ============================================================ */}
         {isPoCertificate && (
           <div className="bg-slate-50/60 p-5 rounded-2xl border border-slate-200/80 space-y-4">
@@ -1013,64 +1222,283 @@ export const WarrantyForm: React.FC<WarrantyFormProps> = ({
               </div>
               <div>
                 <label className="block text-sm font-bold text-slate-900">
-                  Reference Document Type &amp; Number <span className="text-red-500">*</span>
+                  Reference Document &amp; Orders <span className="text-red-500">*</span>
                 </label>
                 <p className="text-xs text-slate-500">
-                  Select whether this certificate is against a PO or an Invoice
+                  Configure single invoice, project-grouped invoices, or combined invoices (up to 20)
                 </p>
               </div>
             </div>
 
-            {/* Multi-Order PO / Invoice Selector */}
+            {/* Dynamic Multi-Order Mode Selector for Common Warranty Certificate */}
             {availableOrders.length > 1 && (
-              <div className="p-3.5 bg-blue-50/80 border border-blue-200/90 rounded-xl space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-blue-900 flex items-center gap-1.5">
-                    <FileText className="w-3.5 h-3.5 text-blue-600 shrink-0" />
-                    Orders from Customer Mail Group ({availableOrders.length} orders):
+              <div className="p-4 bg-white border border-blue-200/90 rounded-2xl space-y-3.5 shadow-xs">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
+                  <span className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                    <Layers2 className="w-4 h-4 text-blue-600 shrink-0" />
+                    Dynamic Letter Generation Options ({availableOrders.length} Orders Found)
                   </span>
-                  <span className="text-[11px] font-semibold text-blue-700 bg-blue-100/90 px-2 py-0.5 rounded-full">
-                    Order #{selectedOrderIndex + 1} Selected
+                  <span className="text-[11px] font-semibold text-blue-700 bg-blue-50 px-2.5 py-0.5 rounded-full border border-blue-200/60 self-start sm:self-auto">
+                    {multiOrderMode === 'single'
+                      ? 'Option A: Single Invoice'
+                      : multiOrderMode === 'byProject'
+                      ? 'Option B: By Project'
+                      : 'Option C: Combined Invoices'}
                   </span>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  {availableOrders.map((ord, idx) => {
-                    const isSelected = selectedOrderIndex === idx;
-                    const poPart = ord.poNumber?.trim() ? `PO: ${ord.poNumber.trim()}` : '';
-                    const invPart = ord.invoiceNumber?.trim() ? `INV: ${ord.invoiceNumber.trim()}` : '';
-                    const docText =
-                      [poPart, invPart].filter(Boolean).join(' | ') ||
-                      (ord.refNumber ? `Ref: ${ord.refNumber}` : `Order #${idx + 1}`);
-                    const itemCount =
-                      ord.items && ord.items.length > 0 ? `${ord.items.length} items` : 'No items';
-                    return (
-                      <button
-                        key={idx}
-                        type="button"
-                        onClick={() => handleSelectOrder(idx)}
-                        className={`text-left p-2.5 rounded-lg border text-xs transition-all cursor-pointer flex items-center justify-between ${
-                          isSelected
-                            ? 'bg-blue-600 text-white border-blue-600 shadow-xs font-semibold'
-                            : 'bg-white text-slate-700 border-slate-200 hover:border-blue-300 hover:bg-blue-50/50'
-                        }`}
-                      >
-                        <span className="truncate">
-                          <strong className={isSelected ? 'text-blue-100' : 'text-slate-900'}>
-                            #{idx + 1}
-                          </strong>{' '}
-                          — {docText}
-                        </span>
-                        <span
-                          className={`text-[10px] px-1.5 py-0.5 rounded ml-2 shrink-0 ${
-                            isSelected ? 'bg-blue-700 text-white' : 'bg-slate-100 text-slate-600'
-                          }`}
+
+                {/* 3 Radio Mode Options */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <label
+                    onClick={() => handleMultiOrderModeChange('single')}
+                    className={`flex items-start gap-2.5 p-3 rounded-xl border-2 cursor-pointer transition-all select-none ${
+                      multiOrderMode === 'single'
+                        ? 'border-blue-600 bg-blue-50/60 shadow-xs'
+                        : 'border-slate-200 bg-slate-50/50 hover:border-slate-300'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="multiOrderModeRadio"
+                      value="single"
+                      checked={multiOrderMode === 'single'}
+                      onChange={() => handleMultiOrderModeChange('single')}
+                      className="mt-0.5 h-4 w-4 text-blue-600 border-slate-300 focus:ring-blue-500 shrink-0"
+                    />
+                    <div>
+                      <span className="font-bold text-xs text-slate-900 block">Single Invoice / PO</span>
+                      <span className="text-[11px] text-slate-500 block mt-0.5">1 Letter per Invoice</span>
+                    </div>
+                  </label>
+
+                  <label
+                    onClick={() => handleMultiOrderModeChange('byProject')}
+                    className={`flex items-start gap-2.5 p-3 rounded-xl border-2 cursor-pointer transition-all select-none ${
+                      multiOrderMode === 'byProject'
+                        ? 'border-blue-600 bg-blue-50/60 shadow-xs'
+                        : 'border-slate-200 bg-slate-50/50 hover:border-slate-300'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="multiOrderModeRadio"
+                      value="byProject"
+                      checked={multiOrderMode === 'byProject'}
+                      onChange={() => handleMultiOrderModeChange('byProject')}
+                      className="mt-0.5 h-4 w-4 text-blue-600 border-slate-300 focus:ring-blue-500 shrink-0"
+                    />
+                    <div>
+                      <span className="font-bold text-xs text-slate-900 block">By Project</span>
+                      <span className="text-[11px] text-slate-500 block mt-0.5">1 Letter per Project (up to 20)</span>
+                    </div>
+                  </label>
+
+                  <label
+                    onClick={() => handleMultiOrderModeChange('combined')}
+                    className={`flex items-start gap-2.5 p-3 rounded-xl border-2 cursor-pointer transition-all select-none ${
+                      multiOrderMode === 'combined'
+                        ? 'border-blue-600 bg-blue-50/60 shadow-xs'
+                        : 'border-slate-200 bg-slate-50/50 hover:border-slate-300'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="multiOrderModeRadio"
+                      value="combined"
+                      checked={multiOrderMode === 'combined'}
+                      onChange={() => handleMultiOrderModeChange('combined')}
+                      className="mt-0.5 h-4 w-4 text-blue-600 border-slate-300 focus:ring-blue-500 shrink-0"
+                    />
+                    <div>
+                      <span className="font-bold text-xs text-slate-900 block">Combined Invoices</span>
+                      <span className="text-[11px] text-slate-500 block mt-0.5">1 Letter for Selected Invoices</span>
+                    </div>
+                  </label>
+                </div>
+
+                {/* Sub-view: Option A (Single Invoice Selection) */}
+                {multiOrderMode === 'single' && (
+                  <div className="space-y-2 pt-1 animate-fadeIn">
+                    <span className="text-[11px] font-bold text-slate-700 block">
+                      Select which Order to generate certificate for:
+                    </span>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-56 overflow-y-auto p-1">
+                      {availableOrders.map((ord, idx) => {
+                        const isSelected = selectedOrderIndex === idx;
+                        const poPart = ord.poNumber?.trim() ? `PO: ${ord.poNumber.trim()}` : '';
+                        const invPart = ord.invoiceNumber?.trim() ? `INV: ${ord.invoiceNumber.trim()}` : '';
+                        const docText = [poPart, invPart].filter(Boolean).join(' | ') || (ord.refNumber ? `Ref: ${ord.refNumber}` : `Order #${idx + 1}`);
+                        const proj = ord.projectName?.trim() ? `[${ord.projectName.trim()}]` : '';
+                        const itemCount = ord.items && ord.items.length > 0 ? `${ord.items.length} items` : 'No items';
+                        return (
+                          <button
+                            key={idx}
+                            type="button"
+                            onClick={() => handleSelectOrder(idx)}
+                            className={`text-left p-2.5 rounded-lg border text-xs transition-all cursor-pointer flex items-center justify-between ${
+                              isSelected
+                                ? 'bg-blue-600 text-white border-blue-600 shadow-xs font-semibold'
+                                : 'bg-white text-slate-700 border-slate-200 hover:border-blue-300 hover:bg-blue-50/50'
+                            }`}
+                          >
+                            <span className="truncate">
+                              <strong className={isSelected ? 'text-blue-100' : 'text-slate-900'}>
+                                #{idx + 1}
+                              </strong>{' '}
+                              — {docText} {proj}
+                            </span>
+                            <span
+                              className={`text-[10px] px-1.5 py-0.5 rounded ml-2 shrink-0 ${
+                                isSelected ? 'bg-blue-700 text-white' : 'bg-slate-100 text-slate-600'
+                              }`}
+                            >
+                              {itemCount}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {/* Sub-view: Option B (By Project Selection) */}
+                {multiOrderMode === 'byProject' && (
+                  <div className="space-y-3 pt-1 animate-fadeIn">
+                    <span className="text-[11px] font-bold text-slate-700 block">
+                      1. Select Project:
+                    </span>
+                    <div className="flex flex-wrap gap-2">
+                      {projectGroups.map((grp) => {
+                        const isSelected = (selectedProjectName || projectGroups[0]?.projectName) === grp.projectName;
+                        return (
+                          <button
+                            key={grp.projectName}
+                            type="button"
+                            onClick={() => handleSelectProject(grp.projectName)}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer border flex items-center gap-1.5 ${
+                              isSelected
+                                ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
+                                : 'bg-white text-slate-700 border-slate-200 hover:border-blue-300 hover:bg-blue-50/50'
+                            }`}
+                          >
+                            <span>{grp.projectName}</span>
+                            <span className={`text-[10px] px-1.5 py-0.2 rounded-full ${isSelected ? 'bg-blue-700 text-white' : 'bg-slate-100 text-slate-600'}`}>
+                              {grp.orderIndices.length} {grp.orderIndices.length === 1 ? 'order' : 'orders'}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="pt-1">
+                      <span className="text-[11px] font-bold text-slate-700 block mb-1.5">
+                        2. Invoices included under selected project (toggle checkboxes to include/exclude):
+                      </span>
+                      <div className="space-y-1.5 max-h-56 overflow-y-auto p-1 bg-slate-50/60 rounded-xl border border-slate-200">
+                        {availableOrders.map((ord, idx) => {
+                          const activeProj = selectedProjectName || projectGroups[0]?.projectName || 'General / No Project';
+                          const pName = ord.projectName?.trim() || 'General / No Project';
+                          if (pName !== activeProj) return null;
+
+                          const isChecked = checkedOrderIndices.includes(idx);
+                          const poPart = ord.poNumber?.trim() ? `PO: ${ord.poNumber.trim()}` : '';
+                          const invPart = ord.invoiceNumber?.trim() ? `INV: ${ord.invoiceNumber.trim()}` : '';
+                          const docText = [poPart, invPart].filter(Boolean).join(' | ') || (ord.refNumber ? `Ref: ${ord.refNumber}` : `Order #${idx + 1}`);
+                          const datePart = ord.date ? `(${ord.date})` : '';
+                          const itemCount = ord.items && ord.items.length > 0 ? `${ord.items.length} items` : 'No items';
+
+                          return (
+                            <label
+                              key={idx}
+                              onClick={() => handleToggleOrderCheck(idx)}
+                              className={`flex items-center justify-between p-2 rounded-lg border text-xs cursor-pointer select-none transition-colors ${
+                                isChecked ? 'bg-white border-blue-300 shadow-2xs' : 'bg-slate-100/60 border-slate-200 text-slate-400'
+                              }`}
+                            >
+                              <div className="flex items-center gap-2 truncate">
+                                {isChecked ? (
+                                  <CheckSquare className="w-4 h-4 text-blue-600 shrink-0" />
+                                ) : (
+                                  <Square className="w-4 h-4 text-slate-400 shrink-0" />
+                                )}
+                                <span className={`truncate font-semibold ${isChecked ? 'text-slate-900' : 'text-slate-500'}`}>
+                                  Order #{idx + 1}: {docText} {datePart}
+                                </span>
+                              </div>
+                              <span className="text-[10px] px-2 py-0.5 rounded bg-slate-100 text-slate-600 font-medium ml-2 shrink-0">
+                                {itemCount}
+                              </span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* Sub-view: Option C (Combined Invoices Selection) */}
+                {multiOrderMode === 'combined' && (
+                  <div className="space-y-2 pt-1 animate-fadeIn">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-bold text-slate-700">
+                        Select which invoices to combine into this single certificate:
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={handleSelectAllOrders}
+                          className="text-[11px] font-bold text-blue-600 hover:text-blue-800 cursor-pointer"
                         >
-                          {itemCount}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
+                          Select All
+                        </button>
+                        <span className="text-slate-300">|</span>
+                        <button
+                          type="button"
+                          onClick={handleClearAllOrders}
+                          className="text-[11px] font-bold text-slate-500 hover:text-slate-700 cursor-pointer"
+                        >
+                          Clear
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5 max-h-56 overflow-y-auto p-1 bg-slate-50/60 rounded-xl border border-slate-200">
+                      {availableOrders.map((ord, idx) => {
+                        const isChecked = checkedOrderIndices.includes(idx);
+                        const poPart = ord.poNumber?.trim() ? `PO: ${ord.poNumber.trim()}` : '';
+                        const invPart = ord.invoiceNumber?.trim() ? `INV: ${ord.invoiceNumber.trim()}` : '';
+                        const docText = [poPart, invPart].filter(Boolean).join(' | ') || (ord.refNumber ? `Ref: ${ord.refNumber}` : `Order #${idx + 1}`);
+                        const proj = ord.projectName?.trim() ? `— ${ord.projectName.trim()}` : '';
+                        const datePart = ord.date ? `(${ord.date})` : '';
+                        const itemCount = ord.items && ord.items.length > 0 ? `${ord.items.length} items` : 'No items';
+
+                        return (
+                          <label
+                            key={idx}
+                            onClick={() => handleToggleOrderCheck(idx)}
+                            className={`flex items-center justify-between p-2 rounded-lg border text-xs cursor-pointer select-none transition-colors ${
+                              isChecked ? 'bg-white border-blue-300 shadow-2xs' : 'bg-slate-100/60 border-slate-200 text-slate-400'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2 truncate">
+                              {isChecked ? (
+                                <CheckSquare className="w-4 h-4 text-blue-600 shrink-0" />
+                              ) : (
+                                <Square className="w-4 h-4 text-slate-400 shrink-0" />
+                              )}
+                              <span className={`truncate font-semibold ${isChecked ? 'text-slate-900' : 'text-slate-500'}`}>
+                                #{idx + 1}: {docText} {proj} {datePart}
+                              </span>
+                            </div>
+                            <span className="text-[10px] px-2 py-0.5 rounded bg-slate-100 text-slate-600 font-medium ml-2 shrink-0">
+                              {itemCount}
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
@@ -1145,7 +1573,7 @@ export const WarrantyForm: React.FC<WarrantyFormProps> = ({
         )}
 
         {/* ============================================================ */}
-        {/* STEP 5: PRODUCT ITEMS TABLE                                  */}
+        {/* STEP 5: PRODUCT ITEMS TABLE & SMART SERIES GROUPING          */}
         {/* ============================================================ */}
         <div ref={itemsSectionRef}>
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 mb-3">
@@ -1160,18 +1588,38 @@ export const WarrantyForm: React.FC<WarrantyFormProps> = ({
               </div>
             </div>
 
-            <div className="flex items-center gap-2 self-start sm:self-auto">
+            <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+              {/* Group by Series toggle */}
+              <button
+                type="button"
+                onClick={handleToggleGroupBySeries}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer border select-none ${
+                  groupBySeries
+                    ? 'bg-indigo-50 border-indigo-200 text-indigo-700 hover:bg-indigo-100'
+                    : 'bg-slate-100 border-slate-200 text-slate-600 hover:bg-slate-200'
+                }`}
+                title="Consolidate modular switches (1-4 Gang) and MCBs (sorted amp ratings) into single rows"
+              >
+                {groupBySeries ? (
+                  <ToggleRight className="w-4 h-4 text-indigo-600" />
+                ) : (
+                  <ToggleLeft className="w-4 h-4 text-slate-400" />
+                )}
+                <span>Group by Series {groupBySeries ? '(ON)' : '(OFF)'}</span>
+              </button>
+
               {activeOrderItems && activeOrderItems.length > 0 && (
                 <button
                   type="button"
                   onClick={handleAutoFillItemsFromOrder}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 rounded-lg transition-colors cursor-pointer border border-emerald-200/80 shadow-2xs"
-                  title="Auto-fill table with items from selected order"
+                  title="Auto-fill table with items from selected order(s) with zero item codes and strict deduplication"
                 >
                   <Sparkles className="w-3.5 h-3.5 text-emerald-600" />
-                  <span>Auto-Fill {activeOrderItems.length} Items from Order</span>
+                  <span>Auto-Fill {activeOrderItems.length} Items from Order(s)</span>
                 </button>
               )}
+
               <button
                 type="button"
                 onClick={handleAddItem}

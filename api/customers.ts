@@ -58,22 +58,266 @@ function respond(res: ApiResponse, statusCode: number, data: unknown) {
   res.end(JSON.stringify(data));
 }
 
-function getField(row: Record<string, unknown>, ...candidateKeys: string[]): string {
-  for (const key of candidateKeys) {
-    if (row[key] !== undefined && row[key] !== null) {
-      return String(row[key]).trim();
+type FieldKey =
+  | 'sno'
+  | 'customerName'
+  | 'designation'
+  | 'companyName'
+  | 'projectName'
+  | 'customerAddress'
+  | 'poNumber'
+  | 'invoiceNumber'
+  | 'date'
+  | 'emailSubject'
+  | 'items'
+  | 'mailGroupId';
+
+const FIELD_PATTERNS: Record<FieldKey, RegExp[]> = {
+  sno: [
+    /^customersno$/i,
+    /^customers\.?no$/i,
+    /^sno$/i,
+    /^s\.?no$/i,
+    /^serialno$/i,
+    /^serial\.?no$/i,
+    /^customerno$/i,
+    /^no$/i,
+  ],
+  customerName: [
+    /^customername$/i,
+    /^customer$/i,
+    /^contactperson$/i,
+    /^clientname$/i,
+    /^attn$/i,
+    /^attention$/i,
+  ],
+  designation: [
+    /^designation$/i,
+    /^jobtitle$/i,
+    /^title$/i,
+    /^position$/i,
+  ],
+  companyName: [
+    /^companyname$/i,
+    /^company$/i,
+    /^clientcompany$/i,
+    /^client$/i,
+    /^firm$/i,
+  ],
+  projectName: [
+    /^projectname$/i,
+    /^project$/i,
+    /^sitename$/i,
+    /^site$/i,
+    /^locationname$/i,
+  ],
+  customerAddress: [
+    /^customeraddress$/i,
+    /^address$/i,
+    /^locationaddress$/i,
+    /^siteaddress$/i,
+    /^postaladdress$/i,
+    /^location$/i,
+  ],
+  poNumber: [
+    /^ponumber$/i,
+    /^po\.?no$/i,
+    /^pono$/i,
+    /^po$/i,
+    /^purchaseordernumber$/i,
+    /^purchaseorderno$/i,
+    /^purchaseorder$/i,
+  ],
+  invoiceNumber: [
+    /^invoicenumber$/i,
+    /^invoice\.?no$/i,
+    /^invoiceno$/i,
+    /^invoice$/i,
+    /^invnumber$/i,
+    /^inv\.?no$/i,
+    /^invno$/i,
+    /^taxinvoicenumber$/i,
+    /^taxinvoiceno$/i,
+    /^taxinvoice$/i,
+  ],
+  date: [
+    /^date$/i,
+    /^issuedate$/i,
+    /^orderdate$/i,
+    /^invoicedate$/i,
+    /^podate$/i,
+  ],
+  emailSubject: [
+    /^emailsubject$/i,
+    /^subject$/i,
+    /^mailsubject$/i,
+  ],
+  items: [
+    /^items$/i,
+    /^itemlist$/i,
+    /^products$/i,
+    /^productitems$/i,
+    /^productlist$/i,
+  ],
+  mailGroupId: [
+    /^mailgroupid$/i,
+    /^mailgroup$/i,
+    /^groupid$/i,
+    /^emailgroupid$/i,
+    /^mailgroupidentification$/i,
+  ],
+};
+
+function matchHeaderToField(rawHeader: string): FieldKey | null {
+  const norm = rawHeader.toLowerCase().trim().replace(/[^a-z0-9]/g, '');
+  if (!norm) return null;
+
+  for (const [field, patterns] of Object.entries(FIELD_PATTERNS) as [FieldKey, RegExp[]][]) {
+    for (const pattern of patterns) {
+      if (pattern.test(norm)) {
+        return field;
+      }
     }
   }
-  const normalizedCandidates = candidateKeys.map((k) =>
-    k.toLowerCase().replace(/[^a-z0-9]/g, '')
-  );
-  for (const [k, v] of Object.entries(row)) {
-    const normKey = k.toLowerCase().replace(/[^a-z0-9]/g, '');
-    if (normalizedCandidates.includes(normKey) && v !== undefined && v !== null) {
-      return String(v).trim();
+
+  return null;
+}
+
+/**
+ * Normalizes any Excel serial date number, Date instance, or formatted date string into YYYY-MM-DD.
+ */
+export function normalizeExcelDate(val: unknown, cell?: XLSX.CellObject): string {
+  if (val === undefined || val === null) return '';
+
+  // 1. If Date instance
+  if (val instanceof Date && !isNaN(val.getTime())) {
+    const y = val.getFullYear();
+    const m = String(val.getMonth() + 1).padStart(2, '0');
+    const d = String(val.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+
+  // 2. If number (Excel serial date number e.g. 45622)
+  if (typeof val === 'number' && !isNaN(val)) {
+    if (val > 0 && val < 3000000) {
+      try {
+        const parsed = XLSX.SSF.parse_date_code(val);
+        if (parsed && parsed.y && parsed.m && parsed.d) {
+          const y = String(parsed.y).padStart(4, '0');
+          const m = String(parsed.m).padStart(2, '0');
+          const d = String(parsed.d).padStart(2, '0');
+          return `${y}-${m}-${d}`;
+        }
+      } catch {
+        // continue
+      }
     }
   }
-  return '';
+
+  // Check cell.w or string value
+  const str = String(cell?.w || val).trim();
+  if (!str) return '';
+
+  // 3. If numeric string (e.g. "45622")
+  if (/^\d{5}$/.test(str)) {
+    const num = Number(str);
+    if (!isNaN(num) && num > 10000 && num < 100000) {
+      try {
+        const parsed = XLSX.SSF.parse_date_code(num);
+        if (parsed && parsed.y && parsed.m && parsed.d) {
+          const y = String(parsed.y).padStart(4, '0');
+          const m = String(parsed.m).padStart(2, '0');
+          const d = String(parsed.d).padStart(2, '0');
+          return `${y}-${m}-${d}`;
+        }
+      } catch {
+        // continue
+      }
+    }
+  }
+
+  // 4. ISO Date: YYYY-MM-DD or YYYY/MM/DD
+  const isoMatch = str.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+  if (isoMatch) {
+    const y = isoMatch[1];
+    const m = String(Number(isoMatch[2])).padStart(2, '0');
+    const d = String(Number(isoMatch[3])).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+
+  // 5. Day/Month/Year or Month/Day/Year: DD/MM/YYYY or DD-MM-YYYY
+  const dmyMatch = str.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})/);
+  if (dmyMatch) {
+    const p1 = Number(dmyMatch[1]);
+    const p2 = Number(dmyMatch[2]);
+    const year = dmyMatch[3];
+
+    let day = p1;
+    let month = p2;
+    if (p1 > 12) {
+      day = p1;
+      month = p2;
+    } else if (p2 > 12) {
+      day = p2;
+      month = p1;
+    } else {
+      // In Sri Lankan / Commonwealth commercial context, DD/MM/YYYY is standard
+      day = p1;
+      month = p2;
+    }
+
+    return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  }
+
+  // 6. Textual months: e.g. "26 Nov 2024", "26-Nov-2024", "Nov 26, 2024", "November 26, 2024"
+  const monthMap: Record<string, string> = {
+    jan: '01', january: '01',
+    feb: '02', february: '02',
+    mar: '03', march: '03',
+    apr: '04', april: '04',
+    may: '05',
+    jun: '06', june: '06',
+    jul: '07', july: '07',
+    aug: '08', august: '08',
+    sep: '09', sept: '09', september: '09',
+    oct: '10', october: '10',
+    nov: '11', november: '11',
+    dec: '12', december: '12',
+  };
+
+  const dayMonthYear = str.match(/^(\d{1,2})[-/\s]+([a-zA-Z]+)[-/\s,]+(\d{4})/);
+  if (dayMonthYear) {
+    const d = String(Number(dayMonthYear[1])).padStart(2, '0');
+    const mName = dayMonthYear[2].toLowerCase();
+    const y = dayMonthYear[3];
+    if (monthMap[mName]) {
+      return `${y}-${monthMap[mName]}-${d}`;
+    }
+  }
+
+  const monthDayYear = str.match(/^([a-zA-Z]+)[-/\s]+(\d{1,2})[-/\s,]+(\d{4})/);
+  if (monthDayYear) {
+    const mName = monthDayYear[1].toLowerCase();
+    const d = String(Number(monthDayYear[2])).padStart(2, '0');
+    const y = monthDayYear[3];
+    if (monthMap[mName]) {
+      return `${y}-${monthMap[mName]}-${d}`;
+    }
+  }
+
+  // 7. General JS Date parsing fallback
+  const parsedTime = Date.parse(str);
+  if (!isNaN(parsedTime)) {
+    const parsedDate = new Date(parsedTime);
+    const y = parsedDate.getFullYear();
+    const m = String(parsedDate.getMonth() + 1).padStart(2, '0');
+    const d = String(parsedDate.getDate()).padStart(2, '0');
+    if (y >= 1990 && y <= 2100) {
+      return `${y}-${m}-${d}`;
+    }
+  }
+
+  return str;
 }
 
 /**
@@ -120,6 +364,20 @@ export function parseItemsString(rawItems: string): CustomerItem[] {
   return items;
 }
 
+/**
+ * Extracts a cell string value while preserving leading zeros for codes/numbers.
+ */
+function getCellString(cell?: XLSX.CellObject): string {
+  if (!cell) return '';
+  if (cell.w !== undefined && cell.w !== null) {
+    return String(cell.w).trim();
+  }
+  if (cell.v !== undefined && cell.v !== null) {
+    return String(cell.v).trim();
+  }
+  return '';
+}
+
 export default async function handler(req: IncomingMessage, res: ApiResponse) {
   // Support GET and HEAD requests
   if (req.method && req.method !== 'GET' && req.method !== 'HEAD') {
@@ -142,7 +400,7 @@ export default async function handler(req: IncomingMessage, res: ApiResponse) {
   }
 
   try {
-    // Append timestamp query parameter to bypass intermediary/CDN caches
+    // Append cache-busting timestamp query parameter to bypass intermediary/CDN caches
     const separator = downloadUrl.includes('?') ? '&' : '?';
     const fetchUrlWithTimestamp = `${downloadUrl}${separator}_t=${Date.now()}`;
 
@@ -151,7 +409,7 @@ export default async function handler(req: IncomingMessage, res: ApiResponse) {
       headers: {
         'User-Agent':
           'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-        'Cache-Control': 'no-cache, no-store',
+        'Cache-Control': 'no-cache, no-store, must-revalidate',
         Pragma: 'no-cache',
       },
       redirect: 'follow',
@@ -174,7 +432,7 @@ export default async function handler(req: IncomingMessage, res: ApiResponse) {
     }
 
     // 4. Parse workbook using xlsx: Read "Customers" sheet (or fallback to first sheet)
-    const workbook = XLSX.read(buffer, { type: 'buffer' });
+    const workbook = XLSX.read(buffer, { type: 'buffer', cellDates: true });
     const sheetName = workbook.SheetNames.includes('Customers')
       ? 'Customers'
       : workbook.SheetNames[0];
@@ -184,49 +442,75 @@ export default async function handler(req: IncomingMessage, res: ApiResponse) {
       return respond(res, 200, []);
     }
 
-    // 5. Convert rows with defval: "" and raw: false
-    const rawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, {
-      defval: '',
-      raw: false,
-    });
+    // 5. Decode worksheet range
+    const range = XLSX.utils.decode_range(sheet['!ref'] || 'A1:Z100');
 
-    // 6. Map all 12 columns for each non-empty row to exact JSON structure
-    const records: CustomerApiRecord[] = [];
+    // 6. Dynamically locate the header row by finding the row with the most matching field headers
+    let headerRowIndex = 0;
+    let bestMatchCount = -1;
+    let fieldToColMap: Partial<Record<FieldKey, number>> = {};
+    const maxScanRows = Math.min(range.e.r, 15);
 
-    for (let rowIndex = 0; rowIndex < rawRows.length; rowIndex++) {
-      const row = rawRows[rowIndex];
+    for (let r = range.s.r; r <= maxScanRows; r++) {
+      let currentMatches = 0;
+      const tempMap: Partial<Record<FieldKey, number>> = {};
 
-      // Customer SNo: handle formula (=ROW()-1) or fallback to 1-based index (rowIndex + 1)
-      let rawSno = getField(
-        row,
-        'Customer SNo',
-        'Customer Sno',
-        'Customer S.No',
-        'SNo',
-        'S No',
-        'S.No',
-        'Serial No',
-        'sno',
-        'No'
-      );
-      if (!rawSno || rawSno.startsWith('=')) {
-        rawSno = String(rowIndex + 1);
+      for (let c = range.s.c; c <= range.e.c; c++) {
+        const cell = sheet[XLSX.utils.encode_cell({ r, c })];
+        const text = getCellString(cell);
+        if (text) {
+          const matchedField = matchHeaderToField(text);
+          if (matchedField && tempMap[matchedField] === undefined) {
+            tempMap[matchedField] = c;
+            currentMatches++;
+          }
+        }
       }
-      const sno = rawSno.trim();
 
-      const customerName = getField(row, 'Customer Name', 'customerName', 'Customer', 'Contact Person');
-      const designation = getField(row, 'Designation', 'designation', 'Title', 'Job Title');
-      const companyName = getField(row, 'Company Name', 'companyName', 'Company', 'Client');
-      const projectName = getField(row, 'Project Name', 'projectName', 'Project', 'Site');
-      const customerAddress = getField(row, 'Customer Address', 'customerAddress', 'Address', 'Location Address', 'locationAddress');
-      const poNumber = getField(row, 'PO Number', 'poNumber', 'PO', 'PO No', 'P.O. Number');
-      const invoiceNumber = getField(row, 'Invoice Number', 'invoiceNumber', 'Invoice', 'Invoice No', 'Inv No');
-      const date = getField(row, 'Date', 'date', 'Issue Date');
-      const emailSubject = getField(row, 'Email Subject', 'emailSubject', 'Subject');
-      const rawItemsString = getField(row, 'Items', 'items', 'Item List', 'Products', 'Product Items');
-      const mailGroupId = getField(row, 'Mail Group ID', 'Mail Group Id', 'mailGroupId', 'MailGroupId', 'Mail Group');
+      if (currentMatches > bestMatchCount) {
+        bestMatchCount = currentMatches;
+        headerRowIndex = r;
+        fieldToColMap = tempMap;
+      }
+    }
 
-      // Keep only rows where at least one core identifying field is non-empty
+    // 7. Parse data rows dynamically using fieldToColMap
+    const records: CustomerApiRecord[] = [];
+    let validRowCounter = 0;
+
+    for (let r = headerRowIndex + 1; r <= range.e.r; r++) {
+      const getVal = (key: FieldKey): string => {
+        const c = fieldToColMap[key];
+        if (c === undefined) return '';
+        const cell = sheet[XLSX.utils.encode_cell({ r, c })];
+        return getCellString(cell);
+      };
+
+      const getRawCell = (key: FieldKey): XLSX.CellObject | undefined => {
+        const c = fieldToColMap[key];
+        if (c === undefined) return undefined;
+        return sheet[XLSX.utils.encode_cell({ r, c })];
+      };
+
+      const customerName = getVal('customerName');
+      const designation = getVal('designation');
+      const companyName = getVal('companyName');
+      const projectName = getVal('projectName');
+      const customerAddress = getVal('customerAddress');
+
+      // Preserve leading zeros as string (e.g. "0164")
+      const poNumber = getVal('poNumber');
+      const invoiceNumber = getVal('invoiceNumber');
+
+      // Normalize Date to YYYY-MM-DD
+      const dateCell = getRawCell('date');
+      const date = normalizeExcelDate(dateCell?.v !== undefined ? dateCell.v : dateCell?.w, dateCell);
+
+      const emailSubject = getVal('emailSubject');
+      const rawItemsString = getVal('items');
+      const mailGroupId = getVal('mailGroupId');
+
+      // Filter out empty rows (skip if no identifying details)
       if (
         !customerAddress &&
         !companyName &&
@@ -239,26 +523,33 @@ export default async function handler(req: IncomingMessage, res: ApiResponse) {
         continue;
       }
 
+      validRowCounter++;
+
+      // Handle Customer SNo: preserve numeric/string or fallback to formula/counter
+      let sno = getVal('sno');
+      if (!sno || sno.startsWith('=')) {
+        sno = String(validRowCounter);
+      }
+
       // Parse items string format "itemCode | description | qty ; ..."
       const items = parseItemsString(rawItemsString);
 
-      const refType: 'PO' | 'Invoice' | '' = poNumber ? 'PO' : invoiceNumber ? 'Invoice' : '';
+      const refType: 'PO' | 'Invoice' | '' = poNumber ? 'PO' : (invoiceNumber ? 'Invoice' : '');
       const refNumber = poNumber || invoiceNumber || '';
 
-      // Combine ALL non-empty cell values from that row into allValues / searchText for searching
+      // Collect all non-empty cell values from that row for robust full-text search
       const cellValues: string[] = [];
       if (sno) cellValues.push(sno);
 
-      for (const [key, val] of Object.entries(row)) {
-        if (val !== undefined && val !== null) {
-          const str = String(val).trim();
-          if (str && !str.startsWith('=') && !cellValues.includes(str)) {
-            cellValues.push(str);
-          }
+      for (let c = range.s.c; c <= range.e.c; c++) {
+        const cell = sheet[XLSX.utils.encode_cell({ r, c })];
+        const str = getCellString(cell);
+        if (str && !str.startsWith('=') && !cellValues.includes(str)) {
+          cellValues.push(str);
         }
       }
 
-      // Ensure parsed item pieces are also searchable
+      // Ensure parsed item piece strings are also included in search text
       for (const it of items) {
         if (it.itemCode && !cellValues.includes(it.itemCode)) cellValues.push(it.itemCode);
         if (it.description && !cellValues.includes(it.description)) cellValues.push(it.description);
@@ -288,7 +579,7 @@ export default async function handler(req: IncomingMessage, res: ApiResponse) {
       });
     }
 
-    // 7. Return the array directly as JSON with Cache-Control: no-store
+    // 8. Return records array directly as JSON with Cache-Control: no-store
     return respond(res, 200, records);
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Unknown error while processing customers';

@@ -1,5 +1,6 @@
 import { LetterWordingOverrides, ReferenceTypeOption, WarrantyFormData, WarrantyTableRow } from '../types';
 import { formatDateForCertificate, parseCustomerAddress, getCommonWarrantySubject } from './templateParser';
+import { formatListWithAmpersand } from './seriesGrouping';
 
 export interface StyledSpan {
   text: string;
@@ -185,6 +186,70 @@ export function resolveLetterContent(
   const fallbackNumber = `[${docTypeLabel} Number]`;
   const docNumberDisplay = rawNumber || fallbackNumber;
 
+  // Multi-order lists if present
+  const poList = Array.from(new Set((formData.allPoNumbers || (rawNumber && !isInvoice ? [rawNumber] : [])).filter(Boolean)));
+  const invList = Array.from(new Set((formData.allInvoiceNumbers || (rawNumber && isInvoice ? [rawNumber] : [])).filter(Boolean)));
+  const projectNameCandidate = formData.selectedProjectName || (referenceType === 'projectName' ? referenceName : '');
+
+  // Build dynamic subject for Common Warranty Certificate
+  const buildDynamicSubject = (): string => {
+    let againstText = '';
+    if (poList.length === 1) {
+      againstText = `Against PO ${poList[0]}`;
+    } else if (poList.length > 1) {
+      againstText = `Against POs ${formatListWithAmpersand(poList)}`;
+    } else if (invList.length === 1) {
+      againstText = `Against Invoice ${invList[0]}`;
+    } else if (invList.length > 1) {
+      againstText = `Against Invoices ${formatListWithAmpersand(invList)}`;
+    } else if (rawNumber) {
+      againstText = `Against ${isInvoice ? 'Invoice' : 'PO'} ${rawNumber}`;
+    }
+
+    let invoiceReference = '';
+    // If POs are mentioned and invoices are also present, list invoices alongside
+    if (poList.length > 0 && invList.length > 0) {
+      if (invList.length === 1) {
+        invoiceReference = ` (Invoice No. ${invList[0]})`;
+      } else {
+        invoiceReference = ` (Invoice Nos. ${formatListWithAmpersand(invList)})`;
+      }
+    }
+
+    let projectSuffix = '';
+    if (projectNameCandidate && projectNameCandidate !== '[Project Name]') {
+      projectSuffix = ` – ${projectNameCandidate.replace(/^–\s*/, '')}`;
+    }
+
+    const core = againstText ? ` ${againstText}${invoiceReference}` : '';
+    return `Warranty Certificate for Kevilton Products Supplied${core}${projectSuffix}`.trim();
+  };
+
+  // Build dynamic 2nd paragraph for Common Warranty Certificate
+  const buildDynamicIntro2 = (): string => {
+    let docsClause = '';
+    if (poList.length > 0 && invList.length > 0) {
+      const poText = poList.length === 1 ? `Purchase Order No. ${poList[0]}` : `Purchase Order Nos. ${formatListWithAmpersand(poList)}`;
+      const invText = invList.length === 1 ? `Tax Invoice No. ${invList[0]}` : `Tax Invoice Nos. ${formatListWithAmpersand(invList)}`;
+      docsClause = `${poText} (${invText})`;
+    } else if (poList.length > 0) {
+      docsClause = poList.length === 1 ? `Purchase Order No. ${poList[0]}` : `Purchase Order Nos. ${formatListWithAmpersand(poList)}`;
+    } else if (invList.length > 0) {
+      docsClause = invList.length === 1 ? `Tax Invoice No. ${invList[0]}` : `Tax Invoice Nos. ${formatListWithAmpersand(invList)}`;
+    } else {
+      docsClause = `${docNoLabel} ${docNumberDisplay}`;
+    }
+
+    let dateClause = '';
+    if (formData.orderDateRange?.trim()) {
+      dateClause = ` dated ${formData.orderDateRange.trim()}`;
+    } else if (formData.date?.trim()) {
+      dateClause = ` dated ${defaultFormattedDate}`;
+    }
+
+    return `We hereby confirm that the following products supplied against ${docsClause}${dateClause} are covered under the Kevilton warranty program.`;
+  };
+
   // Optional Note resolution
   const isWithNote = formData.noteOption === 'withNote';
   const rawNote =
@@ -205,14 +270,16 @@ export function resolveLetterContent(
 
     // 1st paragraph rules for Template 2 (Common Warranty Certificate)
     let defaultIntro1 = '';
-    if (referenceType === 'projectName') {
+    if (referenceType === 'theManager') {
+      defaultIntro1 = `We, ${KEVILTON_COMPANY_NAME}, sincerely appreciate the trust placed in our products by The Manager, ${companyName}. We are committed to providing high-quality products that comply with national and international standards.`;
+    } else if (referenceType === 'projectName') {
       defaultIntro1 = `We, ${KEVILTON_COMPANY_NAME}, sincerely appreciate the trust placed in our products for the ${referenceName}. We are committed to providing high-quality products that comply with national and international standards.`;
     } else {
       defaultIntro1 = `We, ${KEVILTON_COMPANY_NAME}, sincerely appreciate the trust placed in our products by ${referenceName}. We are committed to providing high-quality products that comply with national and international standards.`;
     }
 
     // 2nd paragraph rules for Template 2 (PO vs Invoice)
-    const defaultIntro2 = `We hereby confirm that the following products supplied against ${docNoLabel} ${docNumberDisplay} are covered under the Kevilton warranty program.`;
+    const defaultIntro2 = buildDynamicIntro2();
 
     return {
       isPoCertificate: true,
@@ -226,7 +293,7 @@ export function resolveLetterContent(
       subject:
         overrides?.subject !== undefined
           ? overrides.subject
-          : getCommonWarrantySubject(formData.poNumber, formData.poInvoiceType),
+          : buildDynamicSubject(),
       introParagraph1:
         overrides?.introParagraph1 !== undefined ? overrides.introParagraph1 : defaultIntro1,
       introParagraph2:
@@ -268,7 +335,9 @@ export function resolveLetterContent(
 
   // 1st paragraph rules for Template 1 (Common Draft Warranty Certificate)
   let defaultIntro1 = '';
-  if (referenceType === 'projectName') {
+  if (referenceType === 'theManager') {
+    defaultIntro1 = `With reference to the products to be supplied to The Manager, ${companyName}, we hereby confirm that ${KEVILTON_COMPANY_NAME} provides the following warranty for the products detailed below:`;
+  } else if (referenceType === 'projectName') {
     defaultIntro1 = `With reference to the products to be supplied for the ${referenceName}, we hereby confirm that ${KEVILTON_COMPANY_NAME} provides the following warranty for the products detailed below:`;
   } else {
     defaultIntro1 = `With reference to the products to be supplied to ${referenceName}, we hereby confirm that ${KEVILTON_COMPANY_NAME} provides the following warranty for the products detailed below:`;

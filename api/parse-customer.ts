@@ -1,15 +1,16 @@
 import type { IncomingMessage, ServerResponse } from 'http';
 
 export interface ParseCustomerFileInput {
-  name: string;
+  name?: string;
   mimeType: string;
   base64: string;
 }
 
 export interface ParseCustomerRequestBody {
   text?: string;
+  file?: ParseCustomerFileInput;
+  // Multi-file & legacy compatibility
   files?: ParseCustomerFileInput[];
-  // Backwards compatibility with previous payload:
   subject?: string;
   bodyText?: string;
   imageBase64?: string;
@@ -116,53 +117,61 @@ async function parseRequestBody(req: IncomingMessage): Promise<ParseCustomerRequ
 }
 
 const EXTRACTION_INSTRUCTION = `You are an expert AI data extraction assistant for Kevilton Electrical Products (Pvt) Ltd warranty certificate issuance.
-Your job is to analyze the provided text and/or attached files (emails, Purchase Orders, Tax Invoices, Delivery Slips, RFQs, PDF documents, or screenshots) and extract warranty customer and order details.
+Your job is to analyze the provided text, documents, emails, Purchase Orders (POs), Tax Invoices, and attached files to extract warranty customer and order details.
 
 CRITICAL EXTRACTION RULES:
-1. SELLER IDENTITY: Kevilton Electrical Products (Pvt) Ltd is the SELLER/SUPPLIER/WARRANTOR. NEVER extract "Kevilton Electrical Products (Pvt) Ltd", "Kevilton", or any Kevilton staff/offices as the customer or buyer!
-2. BUYER / CUSTOMER IDENTITY: Extract the EXTERNAL client, buyer, contractor, or project entity purchasing or receiving the products.
-3. MULTIPLE ORDERS & MERGING:
-   - If multiple distinct Purchase Orders (POs) or Invoices are present, return a separate order object in the "orders" array for each distinct order.
-   - If a Purchase Order (PO) and a Tax Invoice share the same PO number (or refer to the same order transaction), MERGE them into ONE single order object.
-   - When merging a PO and a Tax Invoice, PREFER the Tax Invoice item codes, descriptions, and quantities.
-4. ORDER FIELDS:
-   Each order must contain:
-   - customerName: Contact person / recipient name (e.g. "Mr. Sunil Perera") or "" if not mentioned.
-   - designation: Job title or designation (e.g. "Project Manager", "Senior Electrical Engineer") or "" if not mentioned.
-   - companyName: Company, contractor, or firm name (e.g. "SP Lanka Engineering (Pvt) Ltd") or "" if not mentioned.
-   - projectName: Specific project name, building, or site location (e.g. "Prime Grand Residencies - Colombo 07") or "" if not mentioned.
-   - customerAddress: Multi-line physical/postal address of the customer / site (street, city, etc.). Do NOT include greetings, email sign-offs, or company name if already in companyName.
-   - poNumber: Purchase order number (e.g. "PO-2024-9981") or "" if not mentioned.
-   - invoiceNumber: Invoice or Tax Invoice number (e.g. "INV-4521") or "" if not mentioned.
-   - date: Document date in YYYY-MM-DD or DD/MM/YYYY format or "" if not mentioned.
+1. SELLER IDENTITY:
+   - Kevilton Electrical Products (Pvt) Ltd (and its employees, directors, sales staff, and branch offices) is the SELLER/SUPPLIER/WARRANTOR.
+   - NEVER return Kevilton Electrical Products (Pvt) Ltd, Kevilton, or any Kevilton staff/offices as the customer, client, or buyer!
+   - The customer is ALWAYS the external client, contractor, developer, or purchasing entity.
+
+2. PRIORITIZE EMAIL SUBJECT & FULL THREAD:
+   - Thoroughly inspect the Email Subject line and the entire email thread/body to find the official Company Name and Project Name (e.g. "Prime Grand Residencies", "Grand Horizon Towers", "Hotel RIU Ahungalla", "Apex Construction").
+   - If a project name or client company name appears in the subject or message thread, prioritize it for companyName and projectName.
+
+3. MERGING SAME-PO PURCHASE ORDERS & TAX INVOICES:
+   - If a Purchase Order (PO) and a Tax Invoice share the same PO number or belong to the same order transaction, MERGE them into ONE single order object containing both poNumber and invoiceNumber.
+   - When merging, prefer the Tax Invoice item codes, descriptions, and quantities as final billed items.
+   - If there are multiple distinct POs or invoices for separate orders, return each distinct order as a separate object in the "orders" array.
+
+4. EXACT ORDER FIELDS:
+   Each object in the "orders" array must contain:
+   - customerName: Contact person / recipient name (e.g. "Mr. Sunil Perera") or "" if not found.
+   - designation: Job title or designation (e.g. "Project Manager", "Senior Electrical Engineer") or "" if not found.
+   - companyName: Company, contractor, or firm name (e.g. "SP Lanka Engineering (Pvt) Ltd") or "" if not found.
+   - projectName: Specific project name, building, or site location (e.g. "Prime Grand Residencies - Colombo 07") or "" if not found.
+   - customerAddress: Multi-line physical/postal street address of the customer/site. Do NOT repeat company name or include email greeting/closing lines.
+   - poNumber: Purchase order number (preserve leading zeros e.g. "0164" or "PO-2024-9981") or "" if not found.
+   - invoiceNumber: Invoice or Tax Invoice number (e.g. "26NOV_VAT_9500330288" or "INV-4521") or "" if not found.
+   - date: Document/order date in YYYY-MM-DD or DD/MM/YYYY format or "" if not found.
    - items: Array of ordered/invoiced items, each with:
      - itemCode: Specific item or catalog code (e.g. "KEV-SW-101") or "" if not specified.
      - description: Product description or item name (e.g. "1 Gang 1 Way Switch 10A White").
      - qty: Quantity ordered or invoiced (e.g. "50", "100 Nos") or "".
 
-OUTPUT FORMAT:
-Return ONLY a valid JSON object matching this schema:
-{
-  "orders": [
-    {
-      "customerName": string,
-      "designation": string,
-      "companyName": string,
-      "projectName": string,
-      "customerAddress": string,
-      "poNumber": string,
-      "invoiceNumber": string,
-      "date": string,
-      "items": [
-        {
-          "itemCode": string,
-          "description": string,
-          "qty": string
-        }
-      ]
-    }
-  ]
-}`;
+5. STRICT OUTPUT:
+   Return strictly valid JSON with no markdown wrapping, matching this exact schema:
+   {
+     "orders": [
+       {
+         "customerName": "",
+         "designation": "",
+         "companyName": "",
+         "projectName": "",
+         "customerAddress": "",
+         "poNumber": "",
+         "invoiceNumber": "",
+         "date": "",
+         "items": [
+           {
+             "itemCode": "",
+             "description": "",
+             "qty": ""
+           }
+         ]
+       }
+     ]
+   }`;
 
 /**
  * Executes fetch to Gemini REST API with 1 automatic retry after 2 seconds for 503 or 429
@@ -211,14 +220,14 @@ export default async function handler(req: IncomingMessage, res: ApiResponse) {
     return respond(res, 500, { error: 'GEMINI_API_KEY is not configured' });
   }
 
-  // 2. Resolve model name: defaults to gemini-3.8-flash as requested
+  // 2. Resolve model name: defaults to gemini-3.8-flash as specified
   const model = (process.env.GEMINI_MODEL || 'gemini-3.8-flash').trim();
 
   try {
-    // 3. Parse input body supporting both text & files and legacy payload
+    // 3. Parse input body: accepts { text?: string, file?: { name, mimeType, base64 } }
     const body = await parseRequestBody(req);
 
-    // Resolve text
+    // Resolve text input
     let text = typeof body.text === 'string' ? body.text.trim() : '';
     if (!text) {
       const sub = typeof body.subject === 'string' ? body.subject.trim() : '';
@@ -228,33 +237,51 @@ export default async function handler(req: IncomingMessage, res: ApiResponse) {
       else if (bText) text = bText;
     }
 
-    // Resolve files (supporting plain text, images PNG/JPEG/WEBP, and PDF files)
+    // Resolve file inputs (supporting plain text, PNG/JPEG/WEBP images, and PDF files)
     const files: ParseCustomerFileInput[] = [];
+
+    // Single file input: { file: { name, mimeType, base64 } }
+    if (body.file && typeof body.file === 'object' && typeof body.file.base64 === 'string') {
+      const f = body.file;
+      const mime = (typeof f.mimeType === 'string' && f.mimeType ? f.mimeType.trim() : 'application/pdf').toLowerCase();
+      files.push({
+        name: typeof f.name === 'string' ? f.name : 'attached_file',
+        mimeType: mime,
+        base64: f.base64.replace(/^data:[^;]+;base64,/, '').trim(),
+      });
+    }
+
+    // Multi-file array input: { files: [...] }
     if (Array.isArray(body.files)) {
       for (const f of body.files) {
         if (f && typeof f.base64 === 'string' && f.base64.trim()) {
+          const mime = (typeof f.mimeType === 'string' && f.mimeType ? f.mimeType.trim() : 'application/pdf').toLowerCase();
           files.push({
-            name: typeof f.name === 'string' ? f.name : 'file',
-            mimeType: typeof f.mimeType === 'string' && f.mimeType ? f.mimeType.trim() : 'application/pdf',
+            name: typeof f.name === 'string' ? f.name : 'attached_file',
+            mimeType: mime,
             base64: f.base64.replace(/^data:[^;]+;base64,/, '').trim(),
           });
         }
       }
-    } else if (body.imageBase64 && typeof body.imageBase64 === 'string') {
+    }
+
+    // Legacy imageBase64 input
+    if (body.imageBase64 && typeof body.imageBase64 === 'string') {
+      const mime = (typeof body.imageMimeType === 'string' && body.imageMimeType ? body.imageMimeType.trim() : 'image/png').toLowerCase();
       files.push({
         name: 'image.png',
-        mimeType: typeof body.imageMimeType === 'string' && body.imageMimeType ? body.imageMimeType.trim() : 'image/png',
+        mimeType: mime,
         base64: body.imageBase64.replace(/^data:[^;]+;base64,/, '').trim(),
       });
     }
 
     if (!text && files.length === 0) {
       return respond(res, 400, {
-        error: 'Please provide text or files to parse.',
+        error: 'Please provide text or a file to parse.',
       });
     }
 
-    // 4. Build Gemini parts
+    // 4. Build Gemini request parts
     const parts: Array<Record<string, unknown>> = [
       { text: EXTRACTION_INSTRUCTION },
     ];
@@ -266,9 +293,28 @@ export default async function handler(req: IncomingMessage, res: ApiResponse) {
     }
 
     for (const file of files) {
+      // If it's a plain text file, decode base64 to text if possible or pass inline
+      if (file.mimeType.startsWith('text/')) {
+        try {
+          const decoded = Buffer.from(file.base64, 'base64').toString('utf-8');
+          parts.push({
+            text: `Attached Text File (${file.name || 'file'}):\n${decoded}`,
+          });
+          continue;
+        } catch {
+          // fallback to inline_data
+        }
+      }
+
+      // Standardize mime types for Gemini
+      let mimeType = file.mimeType;
+      if (mimeType === 'image/jpg') {
+        mimeType = 'image/jpeg';
+      }
+
       parts.push({
         inline_data: {
-          mime_type: file.mimeType,
+          mime_type: mimeType,
           data: file.base64,
         },
       });

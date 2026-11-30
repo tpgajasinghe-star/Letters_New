@@ -24,7 +24,7 @@ export function loadCatalogItems(): Promise<IndexedCatalogItem[]> {
     return Promise.resolve(cachedCatalog);
   }
   if (!catalogFetchPromise) {
-    const baseUrl = import.meta.env.BASE_URL || '/';
+    const baseUrl = (typeof import.meta !== 'undefined' && import.meta.env?.BASE_URL) || '/';
     const dataUrl = `${baseUrl.replace(/\/$/, '')}/data/items.json`;
     catalogFetchPromise = fetch(dataUrl)
       .then((res) => {
