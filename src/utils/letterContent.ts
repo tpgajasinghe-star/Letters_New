@@ -178,41 +178,79 @@ export function resolveLetterContent(
 
   const referenceName = formData.referenceName?.trim() || fallbackRefName;
 
-  // Document reference label & number (PO vs Invoice)
-  const isInvoice = formData.poInvoiceType === 'Invoice';
-  const docTypeLabel = isInvoice ? 'Invoice' : 'PO';
-  const docNoLabel = isInvoice ? 'Invoice No.' : 'Purchase Order No.';
-  const rawNumber = formData.poNumber?.trim();
-  const fallbackNumber = `[${docTypeLabel} Number]`;
-  const docNumberDisplay = rawNumber || fallbackNumber;
+  // Document reference mode & values (PO, Invoice, or PO + Invoice)
+  const subjectRefMode = formData.poInvoiceType || 'PO';
+  const isInvoiceOnly = subjectRefMode === 'Invoice';
+  const docTypeLabel = isInvoiceOnly ? 'Invoice' : 'PO';
+  const docNoLabel = isInvoiceOnly ? 'Invoice No.' : 'Purchase Order No.';
 
-  // Multi-order lists if present
-  const poList = Array.from(new Set((formData.allPoNumbers || (rawNumber && !isInvoice ? [rawNumber] : [])).filter(Boolean)));
-  const invList = Array.from(new Set((formData.allInvoiceNumbers || (rawNumber && isInvoice ? [rawNumber] : [])).filter(Boolean)));
+  const parseRefList = (val?: string): string[] => {
+    if (!val?.trim()) return [];
+    return Array.from(
+      new Set(
+        val
+          .split(/\s*(?:,|&)\s*/)
+          .map((s) => s.trim())
+          .filter(Boolean)
+      )
+    );
+  };
+
+  const rawPoText = formData.poNumber?.trim() || '';
+  const rawInvText =
+    formData.invoiceNumber !== undefined
+      ? formData.invoiceNumber.trim()
+      : (isInvoiceOnly ? rawPoText : '');
+
+  const parsedPoList =
+    rawPoText
+      ? parseRefList(rawPoText)
+      : (formData.poNumber === undefined ? (formData.allPoNumbers || []).filter(Boolean) : []);
+  const parsedInvList =
+    rawInvText
+      ? parseRefList(rawInvText)
+      : (formData.invoiceNumber === undefined ? (formData.allInvoiceNumbers || []).filter(Boolean) : []);
+
+  const poList = subjectRefMode === 'Invoice' ? [] : Array.from(new Set(parsedPoList));
+  const invList = subjectRefMode === 'PO' ? [] : Array.from(new Set(parsedInvList));
+
+  const docNumberDisplay =
+    subjectRefMode === 'Invoice'
+      ? (rawInvText || `[${docTypeLabel} Number]`)
+      : subjectRefMode === 'PO'
+      ? (rawPoText || `[${docTypeLabel} Number]`)
+      : (rawPoText || rawInvText || `[${docTypeLabel} Number]`);
+
   const projectNameCandidate = formData.selectedProjectName || (referenceType === 'projectName' ? referenceName : '');
 
   // Build dynamic subject for Common Warranty Certificate
   const buildDynamicSubject = (): string => {
-    let againstText = '';
-    if (poList.length === 1) {
-      againstText = `Against PO ${poList[0]}`;
-    } else if (poList.length > 1) {
-      againstText = `Against POs ${formatListWithAmpersand(poList)}`;
-    } else if (invList.length === 1) {
-      againstText = `Against Invoice ${invList[0]}`;
-    } else if (invList.length > 1) {
-      againstText = `Against Invoices ${formatListWithAmpersand(invList)}`;
-    } else if (rawNumber) {
-      againstText = `Against ${isInvoice ? 'Invoice' : 'PO'} ${rawNumber}`;
-    }
+    const poClause =
+      poList.length === 1
+        ? `PO ${poList[0]}`
+        : poList.length > 1
+        ? `POs ${formatListWithAmpersand(poList)}`
+        : '';
 
-    let invoiceReference = '';
-    // If POs are mentioned and invoices are also present, list invoices alongside
-    if (poList.length > 0 && invList.length > 0) {
-      if (invList.length === 1) {
-        invoiceReference = ` (Invoice No. ${invList[0]})`;
-      } else {
-        invoiceReference = ` (Invoice Nos. ${formatListWithAmpersand(invList)})`;
+    const invClause =
+      invList.length === 1
+        ? `Invoice ${invList[0]}`
+        : invList.length > 1
+        ? `Invoices ${formatListWithAmpersand(invList)}`
+        : '';
+
+    let againstText = '';
+    if (subjectRefMode === 'PO') {
+      againstText = poClause ? `Against ${poClause}` : '';
+    } else if (subjectRefMode === 'Invoice') {
+      againstText = invClause ? `Against ${invClause}` : '';
+    } else {
+      if (poClause && invClause) {
+        againstText = `Against ${poClause} & ${invClause}`;
+      } else if (poClause) {
+        againstText = `Against ${poClause}`;
+      } else if (invClause) {
+        againstText = `Against ${invClause}`;
       }
     }
 
@@ -221,7 +259,7 @@ export function resolveLetterContent(
       projectSuffix = ` – ${projectNameCandidate.replace(/^–\s*/, '')}`;
     }
 
-    const core = againstText ? ` ${againstText}${invoiceReference}` : '';
+    const core = againstText ? ` ${againstText}` : '';
     return `Warranty Certificate for Kevilton Products Supplied${core}${projectSuffix}`.trim();
   };
 

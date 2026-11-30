@@ -1,15 +1,16 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { User, Package, Calendar, Send, Sparkles, AlertCircle, RotateCcw, Plus, Trash2, FileText, Building2, HelpCircle, CheckCircle2, RefreshCw, CheckSquare, Square, Layers, Layers2, ToggleLeft, ToggleRight, Check } from 'lucide-react';
+import { User, Package, Calendar, Send, Sparkles, AlertCircle, RotateCcw, Plus, Trash2, FileText, Building2, HelpCircle, CheckCircle2, RefreshCw, CheckSquare, Square, Layers, Layers2, ToggleLeft, ToggleRight, Check, Database } from 'lucide-react';
 import { WarrantyFormData, ProductItemRow, ReferenceTypeOption, PoInvoiceTypeOption, NoteOption, ParsedCustomerDetails, ParsedOrder, MultiOrderMode } from '../types';
 import { CatalogItem, CatalogMatch } from '../utils/warrantyRules';
 import { IndexedCatalogItem, getCachedCatalog, loadCatalogItems, matchOrderItemToCatalog } from '../utils/catalogSearch';
 import { CustomerRecord, IndexedCustomerRecord, getCachedCustomers, loadCustomerRecords, refreshCustomerRecords, CustomerRecordItem } from '../utils/customerSearch';
 import { ProductDescriptionAutocomplete } from './ProductDescriptionAutocomplete';
 import { CustomerAutocomplete } from './CustomerAutocomplete';
+import { CustomerDatabaseModal } from './CustomerDatabaseModal';
 import { AiCustomerExtractor, AiExtractorResult } from './AiCustomerExtractor';
 import { parseCustomerAddress, formatDateForCertificate } from '../utils/templateParser';
 import { parseCustomerWithAi, isUnstructuredCustomerRecord } from '../utils/customerExtractor';
-import { groupItemsBySeries, deduplicateItems } from '../utils/seriesGrouping';
+import { groupItemsBySeries, deduplicateItems, formatListWithAmpersand } from '../utils/seriesGrouping';
 
 interface WarrantyFormProps {
   formData: WarrantyFormData;
@@ -48,9 +49,19 @@ export const WarrantyForm: React.FC<WarrantyFormProps> = ({
   const [hasManuallyEditedReference, setHasManuallyEditedReference] = useState(false);
   const [isAiExtractingDropdown, setIsAiExtractingDropdown] = useState(false);
   const [isAiBoxOpen, setIsAiBoxOpen] = useState(false);
+  const [isDbModalOpen, setIsDbModalOpen] = useState(false);
   const [isRefreshingDb, setIsRefreshingDb] = useState(false);
   const [aiSuccessMessage, setAiSuccessMessage] = useState<string | null>(null);
   const successTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+
+  const totalCustomerDbRows = React.useMemo(
+    () =>
+      customers.reduce(
+        (sum, entry) => sum + (entry.orders && entry.orders.length > 0 ? entry.orders.length : 1),
+        0
+      ),
+    [customers]
+  );
 
   useEffect(() => {
     return () => {
@@ -70,19 +81,82 @@ export const WarrantyForm: React.FC<WarrantyFormProps> = ({
     }, 4500);
   };
 
+  const parseRefList = (val?: string): string[] => {
+    if (!val?.trim()) return [];
+    return Array.from(
+      new Set(
+        val
+          .split(/\s*(?:,|&)\s*/)
+          .map((s) => s.trim())
+          .filter(Boolean)
+      )
+    );
+  };
+
+  const resolveSmartSubjectReference = (
+    poNumbers: string[],
+    invoiceNumbers: string[]
+  ): {
+    poInvoiceType: PoInvoiceTypeOption;
+    poNumber: string;
+    invoiceNumber: string;
+    allPoNumbers: string[];
+    allInvoiceNumbers: string[];
+  } => {
+    const hasPo = poNumbers.length > 0;
+    const hasInv = invoiceNumbers.length > 0;
+    const formattedPo = formatListWithAmpersand(poNumbers);
+    const formattedInv = formatListWithAmpersand(invoiceNumbers);
+
+    if (hasPo && hasInv) {
+      return {
+        poInvoiceType: 'PO_AND_INVOICE',
+        poNumber: formattedPo,
+        invoiceNumber: formattedInv,
+        allPoNumbers: poNumbers,
+        allInvoiceNumbers: invoiceNumbers,
+      };
+    }
+    if (hasPo) {
+      return {
+        poInvoiceType: 'PO',
+        poNumber: formattedPo,
+        invoiceNumber: '',
+        allPoNumbers: poNumbers,
+        allInvoiceNumbers: [],
+      };
+    }
+    if (hasInv) {
+      return {
+        poInvoiceType: 'Invoice',
+        poNumber: '',
+        invoiceNumber: formattedInv,
+        allPoNumbers: [],
+        allInvoiceNumbers: invoiceNumbers,
+      };
+    }
+    return {
+      poInvoiceType: 'PO',
+      poNumber: '',
+      invoiceNumber: '',
+      allPoNumbers: [],
+      allInvoiceNumbers: [],
+    };
+  };
+
   const computeOrdersSummary = (orders: CustomerRecord[]) => {
     const poNumbers: string[] = [];
     const invoiceNumbers: string[] = [];
     const dates: string[] = [];
 
     for (const ord of orders) {
-      if (ord.poNumber?.trim()) {
-        const p = ord.poNumber.trim();
-        if (!poNumbers.includes(p)) poNumbers.push(p);
+      const poVal = ord.poNumber?.trim() || (ord.refType === 'PO' ? ord.refNumber?.trim() || '' : '');
+      if (poVal && !poNumbers.includes(poVal)) {
+        poNumbers.push(poVal);
       }
-      if (ord.invoiceNumber?.trim()) {
-        const inv = ord.invoiceNumber.trim();
-        if (!invoiceNumbers.includes(inv)) invoiceNumbers.push(inv);
+      const invVal = ord.invoiceNumber?.trim() || (ord.refType === 'Invoice' ? ord.refNumber?.trim() || '' : '');
+      if (invVal && !invoiceNumbers.includes(invVal)) {
+        invoiceNumbers.push(invVal);
       }
       if (ord.date?.trim()) {
         const d = ord.date.trim();
@@ -115,6 +189,22 @@ export const WarrantyForm: React.FC<WarrantyFormProps> = ({
     return Array.from(map.values());
   }, [availableOrders]);
 
+  const getActiveOrdersList = (): CustomerRecord[] => {
+    if (availableOrders.length > 0) {
+      if (multiOrderMode === 'single') {
+        const ord = availableOrders[selectedOrderIndex] || availableOrders[0];
+        return ord ? [ord] : [];
+      }
+      if (multiOrderMode === 'byProject') {
+        const targetProj = selectedProjectName || projectGroups[0]?.projectName || 'General / No Project';
+        const projIndices = projectGroups.find((g) => g.projectName === targetProj)?.orderIndices || [];
+        return availableOrders.filter((_, idx) => projIndices.includes(idx) && checkedOrderIndices.includes(idx));
+      }
+      return availableOrders.filter((_, idx) => checkedOrderIndices.includes(idx));
+    }
+    return selectedCustomer ? [selectedCustomer] : [];
+  };
+
   const applyMultiOrderSelection = (
     mode: MultiOrderMode,
     orderIdx: number,
@@ -126,18 +216,19 @@ export const WarrantyForm: React.FC<WarrantyFormProps> = ({
 
     if (mode === 'single') {
       const ord = allOrders[orderIdx] || allOrders[0];
-      const po = ord.poNumber?.trim() || '';
-      const inv = ord.invoiceNumber?.trim() || '';
+      const summary = computeOrdersSummary([ord]);
+      const smartSubj = resolveSmartSubjectReference(summary.poNumbers, summary.invoiceNumbers);
       const dateDisplay = ord.date ? formatDateForCertificate(ord.date) : '';
 
       setActiveOrderItems(ord.items || []);
       onChange({
         multiOrderMode: 'single',
         selectedProjectName: ord.projectName?.trim() || '',
-        poInvoiceType: po ? 'PO' : (inv ? 'Invoice' : poInvoiceType),
-        poNumber: po || inv,
-        allPoNumbers: po ? [po] : [],
-        allInvoiceNumbers: inv ? [inv] : [],
+        poInvoiceType: smartSubj.poInvoiceType,
+        poNumber: smartSubj.poNumber,
+        invoiceNumber: smartSubj.invoiceNumber,
+        allPoNumbers: smartSubj.allPoNumbers,
+        allInvoiceNumbers: smartSubj.allInvoiceNumbers,
         orderDateRange: dateDisplay,
       });
     } else if (mode === 'byProject') {
@@ -149,76 +240,118 @@ export const WarrantyForm: React.FC<WarrantyFormProps> = ({
         .map((x) => x.ord);
 
       const summary = computeOrdersSummary(projOrders);
+      const smartSubj = resolveSmartSubjectReference(summary.poNumbers, summary.invoiceNumbers);
       const items = projOrders.flatMap((o) => o.items || []);
       setActiveOrderItems(items);
 
       onChange({
         multiOrderMode: 'byProject',
         selectedProjectName: targetProj === 'General / No Project' ? '' : targetProj,
-        poInvoiceType: summary.poNumbers.length > 0 ? 'PO' : 'Invoice',
-        poNumber: summary.poNumbers[0] || summary.invoiceNumbers[0] || '',
-        allPoNumbers: summary.poNumbers,
-        allInvoiceNumbers: summary.invoiceNumbers,
+        poInvoiceType: smartSubj.poInvoiceType,
+        poNumber: smartSubj.poNumber,
+        invoiceNumber: smartSubj.invoiceNumber,
+        allPoNumbers: smartSubj.allPoNumbers,
+        allInvoiceNumbers: smartSubj.allInvoiceNumbers,
         orderDateRange: summary.dateRange,
       });
     } else if (mode === 'combined') {
       const checkedOrders = allOrders.filter((_, idx) => checkedIndices.includes(idx));
       const summary = computeOrdersSummary(checkedOrders);
+      const smartSubj = resolveSmartSubjectReference(summary.poNumbers, summary.invoiceNumbers);
       const items = checkedOrders.flatMap((o) => o.items || []);
       setActiveOrderItems(items);
 
       onChange({
         multiOrderMode: 'combined',
         selectedProjectName: '',
-        poInvoiceType: summary.poNumbers.length > 0 ? 'PO' : 'Invoice',
-        poNumber: summary.poNumbers[0] || summary.invoiceNumbers[0] || '',
-        allPoNumbers: summary.poNumbers,
-        allInvoiceNumbers: summary.invoiceNumbers,
+        poInvoiceType: smartSubj.poInvoiceType,
+        poNumber: smartSubj.poNumber,
+        invoiceNumber: smartSubj.invoiceNumber,
+        allPoNumbers: smartSubj.allPoNumbers,
+        allInvoiceNumbers: smartSubj.allInvoiceNumbers,
         orderDateRange: summary.dateRange,
       });
     }
   };
 
-  const applyExtractedDetails = (data: ParsedCustomerDetails, successMsg?: string) => {
+  const resolveSmartReference = (record: {
+    companyName?: string;
+    customerName?: string;
+    projectName?: string;
+  }): { referenceType: ReferenceTypeOption; referenceName: string } => {
+    if (record.companyName?.trim()) {
+      return { referenceType: 'companyName', referenceName: record.companyName.trim() };
+    }
+    if (record.customerName?.trim()) {
+      return { referenceType: 'customerName', referenceName: record.customerName.trim() };
+    }
+    if (record.projectName?.trim()) {
+      return { referenceType: 'projectName', referenceName: record.projectName.trim() };
+    }
+    return { referenceType: 'companyName', referenceName: '' };
+  };
+
+  const applyExtractedDetails = (
+    data: ParsedCustomerDetails,
+    successMsg?: string,
+    baseRecord?: CustomerRecord
+  ) => {
     const cleanAddress = data.formattedAddressBlock?.trim() || formData.customerAddress;
 
-    let targetRefType: ReferenceTypeOption = formData.referenceType || 'companyName';
-    let targetRefName = formData.referenceName || '';
+    const resolvedCompanyName = data.companyName?.trim() || baseRecord?.companyName?.trim() || '';
+    const resolvedCustomerName = data.customerName?.trim() || baseRecord?.customerName?.trim() || '';
+    const resolvedProjectName = data.projectName?.trim() || baseRecord?.projectName?.trim() || '';
 
-    if (data.projectName?.trim()) {
-      targetRefType = 'projectName';
-      targetRefName = data.projectName.trim();
-    } else if (data.companyName?.trim()) {
-      targetRefType = 'companyName';
-      targetRefName = data.companyName.trim();
-    } else if (data.customerName?.trim()) {
-      targetRefType = 'customerName';
-      targetRefName = data.customerName.trim();
-    }
+    const { referenceType: targetRefType, referenceName: targetRefName } = resolveSmartReference({
+      companyName: resolvedCompanyName,
+      customerName: resolvedCustomerName,
+      projectName: resolvedProjectName,
+    });
 
-    let targetPoInvoiceType: PoInvoiceTypeOption = formData.poInvoiceType || 'PO';
-    let targetPoNumber = formData.poNumber || '';
+    const resolvedPo =
+      data.poNumber?.trim() ||
+      (data.refType === 'PO' ? data.refNumber?.trim() || '' : '') ||
+      baseRecord?.poNumber?.trim() ||
+      (baseRecord?.refType === 'PO' ? baseRecord?.refNumber?.trim() || '' : '') ||
+      '';
+    const resolvedInv =
+      data.invoiceNumber?.trim() ||
+      (data.refType === 'Invoice' ? data.refNumber?.trim() || '' : '') ||
+      baseRecord?.invoiceNumber?.trim() ||
+      (baseRecord?.refType === 'Invoice' ? baseRecord?.refNumber?.trim() || '' : '') ||
+      '';
 
-    if (data.refType === 'PO' || data.refType === 'Invoice') {
-      targetPoInvoiceType = data.refType;
-    }
-    if (data.refNumber?.trim()) {
-      targetPoNumber = data.refNumber.trim();
-    } else if (data.poNumber?.trim()) {
-      targetPoInvoiceType = 'PO';
-      targetPoNumber = data.poNumber.trim();
-    } else if (data.invoiceNumber?.trim()) {
-      targetPoInvoiceType = 'Invoice';
-      targetPoNumber = data.invoiceNumber.trim();
-    }
+    const smartSubj = resolveSmartSubjectReference(
+      resolvedPo ? [resolvedPo] : [],
+      resolvedInv ? [resolvedInv] : []
+    );
+
+    setSelectedCustomer({
+      ...(baseRecord || { locationAddress: '' }),
+      customerName: resolvedCustomerName,
+      designation: data.designation?.trim() || baseRecord?.designation?.trim() || '',
+      companyName: resolvedCompanyName,
+      projectName: resolvedProjectName,
+      customerAddress: (data.customerAddress || data.locationAddress || baseRecord?.customerAddress || '').trim(),
+      locationAddress: (data.locationAddress || data.customerAddress || baseRecord?.locationAddress || '').trim(),
+      poNumber: resolvedPo,
+      invoiceNumber: resolvedInv,
+      refType: resolvedPo ? 'PO' : (resolvedInv ? 'Invoice' : ''),
+      refNumber: resolvedPo || resolvedInv,
+      date: data.date?.trim() || baseRecord?.date?.trim() || '',
+      items: data.items && data.items.length > 0 ? data.items : (baseRecord?.items || []),
+    });
 
     setHasManuallyEditedReference(false);
     onChange({
       customerAddress: cleanAddress,
       referenceType: targetRefType,
       referenceName: targetRefName,
-      poInvoiceType: targetPoInvoiceType,
-      poNumber: targetPoNumber,
+      poInvoiceType: smartSubj.poInvoiceType,
+      poNumber: smartSubj.poNumber,
+      invoiceNumber: smartSubj.invoiceNumber,
+      allPoNumbers: smartSubj.allPoNumbers,
+      allInvoiceNumbers: smartSubj.allInvoiceNumbers,
     });
 
     setErrors((prev) => ({
@@ -239,6 +372,7 @@ export const WarrantyForm: React.FC<WarrantyFormProps> = ({
   const dateRef = useRef<HTMLInputElement>(null);
   const referenceNameRef = useRef<HTMLInputElement>(null);
   const poNumberRef = useRef<HTMLInputElement>(null);
+  const invoiceNumberRef = useRef<HTMLInputElement>(null);
   const noteContentRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
@@ -259,7 +393,12 @@ export const WarrantyForm: React.FC<WarrantyFormProps> = ({
   }, []);
 
   const isPoCertificate = formData.letterType === 'po_certificate';
-  const referenceType: ReferenceTypeOption = formData.referenceType || 'companyName';
+  const referenceType: ReferenceTypeOption =
+    formData.referenceType === 'companyName' ||
+    formData.referenceType === 'customerName' ||
+    formData.referenceType === 'projectName'
+      ? formData.referenceType
+      : 'companyName';
   const poInvoiceType: PoInvoiceTypeOption = formData.poInvoiceType || 'PO';
   const noteOption: NoteOption = formData.noteOption || 'withoutNote';
 
@@ -268,14 +407,10 @@ export const WarrantyForm: React.FC<WarrantyFormProps> = ({
     if (selectedCustomer || hasManuallyEditedReference) return;
     const parsed = parseCustomerAddress(formData.customerAddress);
     let autoRef = '';
-    if (referenceType === 'theManager') {
-      autoRef = 'The Manager';
-    } else if (referenceType === 'projectName') {
+    if (referenceType === 'projectName') {
       autoRef = parsed.projectName || '';
     } else if (referenceType === 'customerName') {
       autoRef = parsed.customerName && parsed.customerName !== 'Mr./Ms. [Customer Name]' ? parsed.customerName : '';
-    } else if (referenceType === 'designation') {
-      autoRef = parsed.designation && parsed.designation !== '[Designation]' ? parsed.designation : '';
     } else {
       autoRef = parsed.companyName && parsed.companyName !== '[Company Name]' ? parsed.companyName : '';
     }
@@ -294,11 +429,19 @@ export const WarrantyForm: React.FC<WarrantyFormProps> = ({
     }
 
     if (!formData.referenceName?.trim()) {
-      newErrors.referenceName = 'Reference name is required for 1st paragraph.';
+      newErrors.referenceName = isPoCertificate
+        ? 'Reference name is required for 2nd paragraph.'
+        : 'Reference name is required for 1st paragraph.';
     }
 
-    if (isPoCertificate && !formData.poNumber?.trim()) {
-      newErrors.poNumber = `${poInvoiceType} Number is required.`;
+    if (isPoCertificate) {
+      if (poInvoiceType === 'PO' && !formData.poNumber?.trim()) {
+        newErrors.poNumber = 'PO Number is required.';
+      } else if (poInvoiceType === 'Invoice' && !formData.invoiceNumber?.trim()) {
+        newErrors.poNumber = 'Invoice Number is required.';
+      } else if (poInvoiceType === 'PO_AND_INVOICE' && !formData.poNumber?.trim() && !formData.invoiceNumber?.trim()) {
+        newErrors.poNumber = 'Please enter at least a PO Number or Invoice Number.';
+      }
     }
 
     if (!formData.items || formData.items.length === 0) {
@@ -323,8 +466,8 @@ export const WarrantyForm: React.FC<WarrantyFormProps> = ({
     setErrors(newErrors);
 
     if (newErrors.customerAddress) return 'customerAddress';
-    if (newErrors.referenceName) return 'referenceName';
     if (isPoCertificate && newErrors.poNumber) return 'poNumber';
+    if (newErrors.referenceName) return 'referenceName';
     if (newErrors.items) return 'items';
     if (noteOption === 'withNote' && newErrors.noteContent) return 'noteContent';
     if (newErrors.date) return 'date';
@@ -339,7 +482,7 @@ export const WarrantyForm: React.FC<WarrantyFormProps> = ({
       } else if (field === 'referenceName') {
         targetEl = referenceNameRef.current;
       } else if (field === 'poNumber') {
-        targetEl = poNumberRef.current;
+        targetEl = poNumberRef.current || invoiceNumberRef.current;
       } else if (field === 'items') {
         targetEl = firstItemInputRef.current || itemsSectionRef.current;
       } else if (field === 'noteContent') {
@@ -554,48 +697,23 @@ export const WarrantyForm: React.FC<WarrantyFormProps> = ({
 
     const cleanAddress = addrLines.join('\n');
 
-    // 2. Set reference type and name: default to 'theManager' if no individual customerName exists
-    let bestRefType: ReferenceTypeOption = 'companyName';
-    let bestRefName = '';
-    if (!hasCustomerName) {
-      bestRefType = 'theManager';
-      bestRefName = 'The Manager';
-    } else if (primaryRecord.customerName?.trim()) {
-      bestRefType = 'customerName';
-      bestRefName = primaryRecord.customerName.trim();
-    } else if (primaryRecord.companyName?.trim()) {
-      bestRefType = 'companyName';
-      bestRefName = primaryRecord.companyName.trim();
-    } else if (primaryRecord.projectName?.trim()) {
-      bestRefType = 'projectName';
-      bestRefName = primaryRecord.projectName.trim();
-    }
+    // 2. Smart default selection: priority Company Name -> Customer Name -> Project Name
+    const { referenceType: bestRefType, referenceName: bestRefName } = resolveSmartReference(primaryRecord);
 
-    // 3. PO or Invoice auto-fill (for single order)
-    let targetPoInvoiceType: PoInvoiceTypeOption = poInvoiceType;
-    let targetPoNumber = formData.poNumber || '';
-    if (primaryRecord.refType === 'PO' || primaryRecord.refType === 'Invoice') {
-      targetPoInvoiceType = primaryRecord.refType;
-    }
-    if (primaryRecord.refNumber?.trim()) {
-      targetPoNumber = primaryRecord.refNumber.trim();
-    } else if (primaryRecord.poNumber?.trim()) {
-      targetPoInvoiceType = 'PO';
-      targetPoNumber = primaryRecord.poNumber.trim();
-    } else if (primaryRecord.invoiceNumber?.trim()) {
-      targetPoInvoiceType = 'Invoice';
-      targetPoNumber = primaryRecord.invoiceNumber.trim();
-    }
+    // 3. Smart Subject Reference auto-fill (PO, Invoice, or PO + Invoice)
+    const primarySummary = computeOrdersSummary([primaryRecord]);
+    const smartSubj = resolveSmartSubjectReference(primarySummary.poNumbers, primarySummary.invoiceNumbers);
 
     const formUpdates: Partial<WarrantyFormData> = {
       customerAddress: cleanAddress,
       referenceType: bestRefType,
       referenceName: bestRefName,
-      poInvoiceType: targetPoInvoiceType,
-      poNumber: targetPoNumber,
+      poInvoiceType: smartSubj.poInvoiceType,
+      poNumber: smartSubj.poNumber,
+      invoiceNumber: smartSubj.invoiceNumber,
       multiOrderMode: 'single',
-      allPoNumbers: targetPoNumber && targetPoInvoiceType === 'PO' ? [targetPoNumber] : [],
-      allInvoiceNumbers: targetPoNumber && targetPoInvoiceType === 'Invoice' ? [targetPoNumber] : [],
+      allPoNumbers: smartSubj.allPoNumbers,
+      allInvoiceNumbers: smartSubj.allInvoiceNumbers,
       orderDateRange: primaryRecord.date ? formatDateForCertificate(primaryRecord.date) : '',
       groupBySeries: groupBySeries,
     };
@@ -647,7 +765,8 @@ export const WarrantyForm: React.FC<WarrantyFormProps> = ({
 
         applyExtractedDetails(
           extracted,
-          '✨ Address & PO details automatically extracted with AI'
+          '✨ Address & PO details automatically extracted with AI',
+          primaryRecord
         );
       } catch {
         // fail silently
@@ -662,12 +781,16 @@ export const WarrantyForm: React.FC<WarrantyFormProps> = ({
       letterType: type,
     };
 
-    if (type === 'po_certificate' && selectedCustomer) {
-      if (selectedCustomer.refType === 'PO' || selectedCustomer.refType === 'Invoice') {
-        update.poInvoiceType = selectedCustomer.refType;
-      }
-      if (selectedCustomer.refNumber?.trim()) {
-        update.poNumber = selectedCustomer.refNumber.trim();
+    if (type === 'po_certificate' && !formData.poNumber?.trim() && !formData.invoiceNumber?.trim()) {
+      const activeOrders = getActiveOrdersList();
+      if (activeOrders.length > 0) {
+        const summary = computeOrdersSummary(activeOrders);
+        const smartSubj = resolveSmartSubjectReference(summary.poNumbers, summary.invoiceNumbers);
+        update.poInvoiceType = smartSubj.poInvoiceType;
+        update.poNumber = smartSubj.poNumber;
+        update.invoiceNumber = smartSubj.invoiceNumber;
+        update.allPoNumbers = smartSubj.allPoNumbers;
+        update.allInvoiceNumbers = smartSubj.allInvoiceNumbers;
       }
     }
 
@@ -675,20 +798,81 @@ export const WarrantyForm: React.FC<WarrantyFormProps> = ({
     setErrors({});
   };
 
+  const handleSubjectReferenceTypeChange = (newType: PoInvoiceTypeOption) => {
+    const activeOrders = getActiveOrdersList();
+
+    if (activeOrders.length > 0) {
+      const summary = computeOrdersSummary(activeOrders);
+      const dbPoVal = formatListWithAmpersand(summary.poNumbers);
+      const dbInvVal = formatListWithAmpersand(summary.invoiceNumbers);
+
+      if (newType === 'PO') {
+        onChange({
+          poInvoiceType: 'PO',
+          poNumber: dbPoVal,
+          invoiceNumber: '',
+          allPoNumbers: summary.poNumbers,
+          allInvoiceNumbers: [],
+        });
+      } else if (newType === 'Invoice') {
+        onChange({
+          poInvoiceType: 'Invoice',
+          poNumber: '',
+          invoiceNumber: dbInvVal,
+          allPoNumbers: [],
+          allInvoiceNumbers: summary.invoiceNumbers,
+        });
+      } else {
+        onChange({
+          poInvoiceType: 'PO_AND_INVOICE',
+          poNumber: dbPoVal,
+          invoiceNumber: dbInvVal,
+          allPoNumbers: summary.poNumbers,
+          allInvoiceNumbers: summary.invoiceNumbers,
+        });
+      }
+    } else {
+      // No database record selected: keep fields clean with zero stale cross-field leakage
+      if (newType === 'PO') {
+        onChange({
+          poInvoiceType: 'PO',
+          poNumber: formData.poNumber || '',
+          allPoNumbers: parseRefList(formData.poNumber),
+          allInvoiceNumbers: [],
+        });
+      } else if (newType === 'Invoice') {
+        onChange({
+          poInvoiceType: 'Invoice',
+          invoiceNumber: formData.invoiceNumber || '',
+          allPoNumbers: [],
+          allInvoiceNumbers: parseRefList(formData.invoiceNumber),
+        });
+      } else {
+        onChange({
+          poInvoiceType: 'PO_AND_INVOICE',
+          poNumber: formData.poNumber || '',
+          invoiceNumber: formData.invoiceNumber || '',
+          allPoNumbers: parseRefList(formData.poNumber),
+          allInvoiceNumbers: parseRefList(formData.invoiceNumber),
+        });
+      }
+    }
+
+    if (errors.poNumber) {
+      setErrors((prev) => ({ ...prev, poNumber: undefined }));
+    }
+  };
+
   const handleReferenceTypeChange = (newRefType: ReferenceTypeOption) => {
     let nextName = '';
 
-    if (newRefType === 'theManager') {
-      nextName = 'The Manager';
-    } else if (selectedCustomer) {
-      if (newRefType === 'projectName' && selectedCustomer.projectName?.trim()) {
-        nextName = selectedCustomer.projectName.trim();
-      } else if (newRefType === 'companyName' && selectedCustomer.companyName?.trim()) {
+    if (selectedCustomer) {
+      if (newRefType === 'companyName' && selectedCustomer.companyName?.trim()) {
         nextName = selectedCustomer.companyName.trim();
       } else if (newRefType === 'customerName' && selectedCustomer.customerName?.trim()) {
         nextName = selectedCustomer.customerName.trim();
-      } else if (newRefType === 'designation' && selectedCustomer.designation?.trim()) {
-        nextName = selectedCustomer.designation.trim();
+      } else if (newRefType === 'projectName' && selectedCustomer.projectName?.trim()) {
+        nextName = selectedCustomer.projectName.trim();
       }
     } else {
       // Fallback if manual entry
@@ -699,8 +883,6 @@ export const WarrantyForm: React.FC<WarrantyFormProps> = ({
         nextName = parsed.customerName.trim();
       } else if (newRefType === 'companyName' && parsed.companyName && parsed.companyName !== '[Company Name]') {
         nextName = parsed.companyName.trim();
-      } else if (newRefType === 'designation' && parsed.designation?.trim()) {
-        nextName = parsed.designation.trim();
       }
     }
 
@@ -771,6 +953,9 @@ export const WarrantyForm: React.FC<WarrantyFormProps> = ({
         referenceName: 'Grand Horizon Towers Project',
         poInvoiceType: 'PO',
         poNumber: 'PO-2026-089',
+        invoiceNumber: '',
+        allPoNumbers: ['PO-2026-089'],
+        allInvoiceNumbers: [],
         noteOption: 'withNote',
         noteContent: 'All electrical accessories must be installed by certified Kevilton electricians.',
         items: [
@@ -815,6 +1000,7 @@ export const WarrantyForm: React.FC<WarrantyFormProps> = ({
       referenceName: '',
       poInvoiceType: 'PO',
       poNumber: '',
+      invoiceNumber: '',
       multiOrderMode: 'single',
       selectedProjectName: '',
       allPoNumbers: [],
@@ -830,13 +1016,11 @@ export const WarrantyForm: React.FC<WarrantyFormProps> = ({
   };
 
   const getRefPlaceholder = () => {
-    if (referenceType === 'theManager') return 'The Manager';
     if (!formData.referenceName?.trim()) {
       return 'No record found — please enter manually';
     }
     if (referenceType === 'projectName') return 'e.g. Grand Horizon Towers Project';
     if (referenceType === 'customerName') return 'e.g. Mr. Kasun Rajapaksha';
-    if (referenceType === 'designation') return 'e.g. Project Director / Chief Engineer';
     return 'e.g. Apex Construction & Engineering (Pvt) Ltd';
   };
 
@@ -912,34 +1096,7 @@ export const WarrantyForm: React.FC<WarrantyFormProps> = ({
           </p>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-            {/* Option 1: Draft Warranty Certificate */}
-            <label
-              onClick={() => handleSelectLetterType('declaration')}
-              className={`flex items-start gap-3.5 p-4 rounded-xl border-2 cursor-pointer transition-all duration-150 select-none ${
-                !isPoCertificate
-                  ? 'border-blue-600 bg-blue-50/60 shadow-sm'
-                  : 'border-slate-200 bg-white hover:border-slate-300'
-              }`}
-            >
-              <input
-                type="radio"
-                name="letterTypeRadio"
-                value="declaration"
-                checked={!isPoCertificate}
-                onChange={() => handleSelectLetterType('declaration')}
-                className="mt-1 h-4 w-4 text-blue-600 border-slate-300 focus:ring-blue-500"
-              />
-              <div>
-                <span className="font-bold text-slate-900 text-sm block">
-                  1. Draft Warranty Certificate
-                </span>
-                <span className="text-xs text-slate-500 mt-0.5 block">
-                  Declaration letter with: <strong>Product Description</strong>, <strong>Product Brand</strong>, <strong>Warranty Period</strong>
-                </span>
-              </div>
-            </label>
-
-            {/* Option 2: Common Warranty Certificate */}
+            {/* Option 1: Common Warranty Certificate */}
             <label
               onClick={() => handleSelectLetterType('po_certificate')}
               className={`flex items-start gap-3.5 p-4 rounded-xl border-2 cursor-pointer transition-all duration-150 select-none ${
@@ -958,10 +1115,37 @@ export const WarrantyForm: React.FC<WarrantyFormProps> = ({
               />
               <div>
                 <span className="font-bold text-slate-900 text-sm block">
-                  2. Common Warranty Certificate
+                  1. Common Warranty Certificate
                 </span>
                 <span className="text-xs text-slate-500 mt-0.5 block">
                   Certificate asking: <strong>PO / Invoice No.</strong>, <strong>Product Description</strong>, <strong>Brand</strong>, <strong>Period</strong>
+                </span>
+              </div>
+            </label>
+
+            {/* Option 2: Draft Warranty Certificate */}
+            <label
+              onClick={() => handleSelectLetterType('declaration')}
+              className={`flex items-start gap-3.5 p-4 rounded-xl border-2 cursor-pointer transition-all duration-150 select-none ${
+                !isPoCertificate
+                  ? 'border-blue-600 bg-blue-50/60 shadow-sm'
+                  : 'border-slate-200 bg-white hover:border-slate-300'
+              }`}
+            >
+              <input
+                type="radio"
+                name="letterTypeRadio"
+                value="declaration"
+                checked={!isPoCertificate}
+                onChange={() => handleSelectLetterType('declaration')}
+                className="mt-1 h-4 w-4 text-blue-600 border-slate-300 focus:ring-blue-500"
+              />
+              <div>
+                <span className="font-bold text-slate-900 text-sm block">
+                  2. Draft Warranty Certificate
+                </span>
+                <span className="text-xs text-slate-500 mt-0.5 block">
+                  Declaration letter with: <strong>Product Description</strong>, <strong>Product Brand</strong>, <strong>Warranty Period</strong>
                 </span>
               </div>
             </label>
@@ -981,25 +1165,10 @@ export const WarrantyForm: React.FC<WarrantyFormProps> = ({
                 <label htmlFor="customerAddress" className="block text-sm font-bold text-slate-800">
                   Customer Address <span className="text-red-500">*</span>
                 </label>
-                <p className="text-xs text-slate-500">
-                  Type SNo (#1, 1), name, PO/Invoice, or address to search customer database (or enter manually)
-                </p>
               </div>
             </div>
 
             <div className="flex items-center gap-2 self-start sm:self-auto">
-              {/* Refresh Customer DB Button */}
-              <button
-                type="button"
-                onClick={handleRefreshDb}
-                disabled={isRefreshingDb}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 hover:text-slate-900 rounded-xl transition-all cursor-pointer border border-slate-200/80 disabled:opacity-50"
-                title="Reload latest records from Customer Excel database"
-              >
-                <RotateCcw className={`w-3.5 h-3.5 text-slate-600 ${isRefreshingDb ? 'animate-spin' : ''}`} />
-                <span>{isRefreshingDb ? 'Refreshing...' : 'Refresh DB'}</span>
-              </button>
-
               {/* AI Quick Extract Button */}
               <button
                 type="button"
@@ -1069,42 +1238,224 @@ export const WarrantyForm: React.FC<WarrantyFormProps> = ({
               {errors.customerAddress}
             </p>
           )}
+
+          {/* Compact Trigger Button to Browse Full Customer Database */}
+          <div className="mt-2 flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => setIsDbModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-slate-50 hover:bg-blue-50 hover:text-blue-700 border border-slate-200 hover:border-blue-200 rounded-xl transition-all cursor-pointer shadow-2xs"
+            >
+              <Database className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+              <span>
+                View Customer Database ({totalCustomerDbRows})
+              </span>
+            </button>
+          </div>
+
+          {/* Customer Database Modal Popup */}
+          <CustomerDatabaseModal
+            isOpen={isDbModalOpen}
+            onClose={() => setIsDbModalOpen(false)}
+            customers={customers}
+            onSelectCustomer={handleSelectCustomer}
+            onRefreshDb={handleRefreshDb}
+            isRefreshingDb={isRefreshingDb}
+          />
         </div>
 
         {/* ============================================================ */}
-        {/* STEP 3: 1ST PARAGRAPH REFERENCE SELECTION                      */}
+        {/* STEP 3A: SUBJECT REFERENCE SELECTION                         */}
+        {/* ============================================================ */}
+        {isPoCertificate && (
+          <div className="bg-slate-50/60 p-5 rounded-2xl border border-slate-200/80 space-y-4">
+            <div>
+              <label className="block text-sm font-bold text-slate-900 mb-1">
+                Subject Reference <span className="text-red-500">*</span>
+              </label>
+              <p className="text-xs text-slate-500">
+                Choose which order reference to display in the letter subject heading:
+              </p>
+            </div>
+
+            {/* Three Subject Reference Radio Buttons */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <label
+                onClick={() => handleSubjectReferenceTypeChange('PO')}
+                className={`flex items-center gap-2 p-3 rounded-xl border-2 cursor-pointer transition-all select-none ${
+                  poInvoiceType === 'PO'
+                    ? 'border-blue-600 bg-blue-50/60 shadow-xs'
+                    : 'border-slate-200 bg-white hover:border-slate-300'
+                }`}
+              >
+                <input
+                  type="radio"
+                  name="subjectRefRadio"
+                  value="PO"
+                  checked={poInvoiceType === 'PO'}
+                  onChange={() => handleSubjectReferenceTypeChange('PO')}
+                  className="h-4 w-4 text-blue-600 border-slate-300 focus:ring-blue-500 shrink-0"
+                />
+                <span className="font-bold text-xs text-slate-900 truncate">PO Number</span>
+              </label>
+
+              <label
+                onClick={() => handleSubjectReferenceTypeChange('Invoice')}
+                className={`flex items-center gap-2 p-3 rounded-xl border-2 cursor-pointer transition-all select-none ${
+                  poInvoiceType === 'Invoice'
+                    ? 'border-blue-600 bg-blue-50/60 shadow-xs'
+                    : 'border-slate-200 bg-white hover:border-slate-300'
+                }`}
+              >
+                <input
+                  type="radio"
+                  name="subjectRefRadio"
+                  value="Invoice"
+                  checked={poInvoiceType === 'Invoice'}
+                  onChange={() => handleSubjectReferenceTypeChange('Invoice')}
+                  className="h-4 w-4 text-blue-600 border-slate-300 focus:ring-blue-500 shrink-0"
+                />
+                <span className="font-bold text-xs text-slate-900 truncate">Invoice Number</span>
+              </label>
+
+              <label
+                onClick={() => handleSubjectReferenceTypeChange('PO_AND_INVOICE')}
+                className={`flex items-center gap-2 p-3 rounded-xl border-2 cursor-pointer transition-all select-none ${
+                  poInvoiceType === 'PO_AND_INVOICE'
+                    ? 'border-blue-600 bg-blue-50/60 shadow-xs'
+                    : 'border-slate-200 bg-white hover:border-slate-300'
+                }`}
+              >
+                <input
+                  type="radio"
+                  name="subjectRefRadio"
+                  value="PO_AND_INVOICE"
+                  checked={poInvoiceType === 'PO_AND_INVOICE'}
+                  onChange={() => handleSubjectReferenceTypeChange('PO_AND_INVOICE')}
+                  className="h-4 w-4 text-blue-600 border-slate-300 focus:ring-blue-500 shrink-0"
+                />
+                <span className="font-bold text-xs text-slate-900 truncate">PO + Invoice Number</span>
+              </label>
+            </div>
+
+            {/* Conditional Input Field(s) */}
+            <div>
+              {poInvoiceType === 'PO' && (
+                <div className="relative">
+                  <input
+                    ref={poNumberRef}
+                    type="text"
+                    value={formData.poNumber || ''}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      onChange({ poNumber: val, allPoNumbers: parseRefList(val) });
+                      if (errors.poNumber) {
+                        setErrors((prev) => ({ ...prev, poNumber: undefined }));
+                      }
+                    }}
+                    placeholder="No record found — please enter manually"
+                    className={`w-full px-4 py-2.5 text-xs font-semibold text-slate-800 bg-white border rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 transition-all ${
+                      errors.poNumber ? 'border-red-400 focus:border-red-500' : 'border-slate-200 focus:border-blue-500 hover:border-slate-300'
+                    }`}
+                  />
+                </div>
+              )}
+
+              {poInvoiceType === 'Invoice' && (
+                <div className="relative">
+                  <input
+                    ref={invoiceNumberRef}
+                    type="text"
+                    value={formData.invoiceNumber || ''}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      onChange({ invoiceNumber: val, allInvoiceNumbers: parseRefList(val) });
+                      if (errors.poNumber) {
+                        setErrors((prev) => ({ ...prev, poNumber: undefined }));
+                      }
+                    }}
+                    placeholder="No record found — please enter manually"
+                    className={`w-full px-4 py-2.5 text-xs font-semibold text-slate-800 bg-white border rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 transition-all ${
+                      errors.poNumber ? 'border-red-400 focus:border-red-500' : 'border-slate-200 focus:border-blue-500 hover:border-slate-300'
+                    }`}
+                  />
+                </div>
+              )}
+
+              {poInvoiceType === 'PO_AND_INVOICE' && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                      PO Number
+                    </label>
+                    <input
+                      ref={poNumberRef}
+                      type="text"
+                      value={formData.poNumber || ''}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        onChange({ poNumber: val, allPoNumbers: parseRefList(val) });
+                        if (errors.poNumber) {
+                          setErrors((prev) => ({ ...prev, poNumber: undefined }));
+                        }
+                      }}
+                      placeholder="No record found — please enter manually"
+                      className={`w-full px-4 py-2.5 text-xs font-semibold text-slate-800 bg-white border rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 transition-all ${
+                        errors.poNumber ? 'border-red-400 focus:border-red-500' : 'border-slate-200 focus:border-blue-500 hover:border-slate-300'
+                      }`}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                      Invoice Number
+                    </label>
+                    <input
+                      ref={invoiceNumberRef}
+                      type="text"
+                      value={formData.invoiceNumber || ''}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        onChange({ invoiceNumber: val, allInvoiceNumbers: parseRefList(val) });
+                        if (errors.poNumber) {
+                          setErrors((prev) => ({ ...prev, poNumber: undefined }));
+                        }
+                      }}
+                      placeholder="No record found — please enter manually"
+                      className={`w-full px-4 py-2.5 text-xs font-semibold text-slate-800 bg-white border rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 transition-all ${
+                        errors.poNumber ? 'border-red-400 focus:border-red-500' : 'border-slate-200 focus:border-blue-500 hover:border-slate-300'
+                      }`}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {errors.poNumber && (
+                <p className="flex items-center gap-1.5 text-xs text-red-600 font-medium mt-1.5">
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                  {errors.poNumber}
+                </p>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* ============================================================ */}
+        {/* STEP 3: PARAGRAPH REFERENCE SELECTION                        */}
         {/* ============================================================ */}
         <div className="bg-slate-50/60 p-5 rounded-2xl border border-slate-200/80 space-y-4">
           <div>
             <label className="block text-sm font-bold text-slate-900 mb-1">
-              1st Paragraph Reference <span className="text-red-500">*</span>
+              {isPoCertificate ? '2nd Paragraph Reference' : '1st Paragraph Reference'} <span className="text-red-500">*</span>
             </label>
             <p className="text-xs text-slate-500">
-              Choose which recipient entity to address in the opening paragraph of the letter:
+              {isPoCertificate
+                ? 'Choose which recipient entity to address in the 2nd paragraph of the letter:'
+                : 'Choose which recipient entity to address in the 1st paragraph of the letter:'}
             </p>
           </div>
 
-          {/* Five Recipient Addressing Radio Buttons */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
-            <label
-              onClick={() => handleReferenceTypeChange('theManager')}
-              className={`flex items-center gap-2 p-3 rounded-xl border-2 cursor-pointer transition-all select-none ${
-                referenceType === 'theManager'
-                  ? 'border-blue-600 bg-blue-50/60 shadow-xs'
-                  : 'border-slate-200 bg-white hover:border-slate-300'
-              }`}
-            >
-              <input
-                type="radio"
-                name="refTypeRadio"
-                value="theManager"
-                checked={referenceType === 'theManager'}
-                onChange={() => handleReferenceTypeChange('theManager')}
-                className="h-4 w-4 text-blue-600 border-slate-300 focus:ring-blue-500 shrink-0"
-              />
-              <span className="font-bold text-xs text-slate-900 truncate">The Manager</span>
-            </label>
-
+          {/* Three Recipient Addressing Radio Buttons */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
             <label
               onClick={() => handleReferenceTypeChange('companyName')}
               className={`flex items-center gap-2 p-3 rounded-xl border-2 cursor-pointer transition-all select-none ${
@@ -1141,25 +1492,6 @@ export const WarrantyForm: React.FC<WarrantyFormProps> = ({
                 className="h-4 w-4 text-blue-600 border-slate-300 focus:ring-blue-500 shrink-0"
               />
               <span className="font-bold text-xs text-slate-900 truncate">Customer Name</span>
-            </label>
-
-            <label
-              onClick={() => handleReferenceTypeChange('designation')}
-              className={`flex items-center gap-2 p-3 rounded-xl border-2 cursor-pointer transition-all select-none ${
-                referenceType === 'designation'
-                  ? 'border-blue-600 bg-blue-50/60 shadow-xs'
-                  : 'border-slate-200 bg-white hover:border-slate-300'
-              }`}
-            >
-              <input
-                type="radio"
-                name="refTypeRadio"
-                value="designation"
-                checked={referenceType === 'designation'}
-                onChange={() => handleReferenceTypeChange('designation')}
-                className="h-4 w-4 text-blue-600 border-slate-300 focus:ring-blue-500 shrink-0"
-              />
-              <span className="font-bold text-xs text-slate-900 truncate">Designation</span>
             </label>
 
             <label
@@ -1212,9 +1544,9 @@ export const WarrantyForm: React.FC<WarrantyFormProps> = ({
         </div>
 
         {/* ============================================================ */}
-        {/* STEP 4: 2ND PARAGRAPH REFERENCE & DYNAMIC MULTI-ORDER OPTIONS */}
+        {/* STEP 4: DYNAMIC MULTI-ORDER OPTIONS                          */}
         {/* ============================================================ */}
-        {isPoCertificate && (
+        {isPoCertificate && availableOrders.length > 1 && (
           <div className="bg-slate-50/60 p-5 rounded-2xl border border-slate-200/80 space-y-4">
             <div className="flex items-center gap-3">
               <div className="w-10 h-10 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center shrink-0">
@@ -1231,8 +1563,7 @@ export const WarrantyForm: React.FC<WarrantyFormProps> = ({
             </div>
 
             {/* Dynamic Multi-Order Mode Selector for Common Warranty Certificate */}
-            {availableOrders.length > 1 && (
-              <div className="p-4 bg-white border border-blue-200/90 rounded-2xl space-y-3.5 shadow-xs">
+            <div className="p-4 bg-white border border-blue-200/90 rounded-2xl space-y-3.5 shadow-xs">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
                   <span className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
                     <Layers2 className="w-4 h-4 text-blue-600 shrink-0" />
@@ -1499,75 +1830,6 @@ export const WarrantyForm: React.FC<WarrantyFormProps> = ({
                     </div>
                   </div>
                 )}
-              </div>
-            )}
-
-            {/* PO Number vs Invoice Number toggle buttons */}
-            <div className="grid grid-cols-2 gap-3">
-              <label
-                onClick={() => onChange({ poInvoiceType: 'PO' })}
-                className={`flex items-center justify-center gap-2 p-3 rounded-xl border-2 cursor-pointer transition-all select-none ${
-                  poInvoiceType === 'PO'
-                    ? 'border-blue-600 bg-blue-50/60 shadow-xs'
-                    : 'border-slate-200 bg-white hover:border-slate-300'
-                }`}
-              >
-                <input
-                  type="radio"
-                  name="poInvoiceRadio"
-                  value="PO"
-                  checked={poInvoiceType === 'PO'}
-                  onChange={() => onChange({ poInvoiceType: 'PO' })}
-                  className="h-4 w-4 text-blue-600 border-slate-300 focus:ring-blue-500"
-                />
-                <span className="font-bold text-xs text-slate-900">PO Number</span>
-              </label>
-
-              <label
-                onClick={() => onChange({ poInvoiceType: 'Invoice' })}
-                className={`flex items-center justify-center gap-2 p-3 rounded-xl border-2 cursor-pointer transition-all select-none ${
-                  poInvoiceType === 'Invoice'
-                    ? 'border-blue-600 bg-blue-50/60 shadow-xs'
-                    : 'border-slate-200 bg-white hover:border-slate-300'
-                }`}
-              >
-                <input
-                  type="radio"
-                  name="poInvoiceRadio"
-                  value="Invoice"
-                  checked={poInvoiceType === 'Invoice'}
-                  onChange={() => onChange({ poInvoiceType: 'Invoice' })}
-                  className="h-4 w-4 text-blue-600 border-slate-300 focus:ring-blue-500"
-                />
-                <span className="font-bold text-xs text-slate-900">Invoice Number</span>
-              </label>
-            </div>
-
-            {/* Input field for PO or Invoice number */}
-            <div>
-              <div className="relative">
-                <input
-                  ref={poNumberRef}
-                  type="text"
-                  value={formData.poNumber || ''}
-                  onChange={(e) => {
-                    onChange({ poNumber: e.target.value });
-                    if (errors.poNumber) {
-                      setErrors((prev) => ({ ...prev, poNumber: undefined }));
-                    }
-                  }}
-                  placeholder={poInvoiceType === 'Invoice' ? 'e.g. INV-2026-0452' : 'e.g. PO-2026-089'}
-                  className={`w-full px-4 py-3 text-sm text-slate-800 bg-white border rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 font-medium transition-all ${
-                    errors.poNumber ? 'border-red-400 focus:border-red-500' : 'border-slate-200 focus:border-blue-500 hover:border-slate-300'
-                  }`}
-                />
-              </div>
-              {errors.poNumber && (
-                <p className="flex items-center gap-1.5 text-xs text-red-600 font-medium mt-1.5">
-                  <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                  {errors.poNumber}
-                </p>
-              )}
             </div>
           </div>
         )}

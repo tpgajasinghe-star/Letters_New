@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'http';
+import { GoogleGenAI } from '@google/genai';
 
 export interface ParseCustomerFileInput {
   name?: string;
@@ -173,31 +174,61 @@ CRITICAL EXTRACTION RULES:
      ]
    }`;
 
-/**
- * Executes fetch to Gemini REST API with 1 automatic retry after 2 seconds for 503 or 429
- */
-async function callGeminiWithRetry(url: string, payload: unknown): Promise<Response> {
-  let response = await fetch(url, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify(payload),
-  });
+function heuristicExtractFromText(text: string): ParsedOrder {
+  const lines = text.split('\n').map((l) => l.trim()).filter(Boolean);
+  let poNumber = '';
+  let invoiceNumber = '';
+  let date = '';
+  let customerName = '';
+  let designation = '';
+  let companyName = '';
+  let projectName = '';
+  const addressLines: string[] = [];
+  const items: ParsedOrderItem[] = [];
 
-  // Handle 503 (Service Unavailable) or 429 (Too Many Requests) with 1 automatic retry after 2 seconds
-  if (response.status === 503 || response.status === 429) {
-    await new Promise((resolve) => setTimeout(resolve, 2000));
-    response = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(payload),
-    });
+  const poMatch = text.match(/(?:P\.?O\.?|Purchase\s*Order)(?:\s*(?:No\.?|Number|\#)?\s*[:.-]?\s*)([A-Za-z0-9\-_/]+)/i);
+  if (poMatch) poNumber = poMatch[1].trim();
+
+  const invMatch = text.match(/(?:Tax\s*Invoice|Invoice|Inv\.?)(?:\s*(?:No\.?|Number|\#)?\s*[:.-]?\s*)([A-Za-z0-9\-_/]+)/i);
+  if (invMatch) invoiceNumber = invMatch[1].trim();
+
+  const dateMatch = text.match(/\b(\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[/-]\d{1,2}[/-]\d{4})\b/);
+  if (dateMatch) date = dateMatch[1].trim();
+
+  for (const line of lines) {
+    if (/^(?:Customer|Client|Attn|Attention|Contact|To)\s*[:.-]\s*(.+)/i.test(line)) {
+      const match = line.match(/^(?:Customer|Client|Attn|Attention|Contact|To)\s*[:.-]\s*(.+)/i);
+      if (match && !customerName) customerName = match[1].trim();
+    } else if (/^(?:Designation|Title|Position)\s*[:.-]\s*(.+)/i.test(line)) {
+      const match = line.match(/^(?:Designation|Title|Position)\s*[:.-]\s*(.+)/i);
+      if (match && !designation) designation = match[1].trim();
+    } else if (/^(?:Company|Firm|Contractor|Developer)\s*[:.-]\s*(.+)/i.test(line)) {
+      const match = line.match(/^(?:Company|Firm|Contractor|Developer)\s*[:.-]\s*(.+)/i);
+      if (match && !companyName) companyName = match[1].trim();
+    } else if (/^(?:Project|Site|Location)\s*[:.-]\s*(.+)/i.test(line)) {
+      const match = line.match(/^(?:Project|Site|Location)\s*[:.-]\s*(.+)/i);
+      if (match && !projectName) projectName = match[1].trim();
+    } else if (/^(?:Address)\s*[:.-]\s*(.+)/i.test(line)) {
+      const match = line.match(/^(?:Address)\s*[:.-]\s*(.+)/i);
+      if (match) addressLines.push(match[1].trim());
+    } else if (line.includes('(Pvt) Ltd') || line.includes('Ltd') || line.includes('PLC') || line.includes('Corporation')) {
+      if (!companyName && !/kevilton/i.test(line)) {
+        companyName = line;
+      }
+    }
   }
 
-  return response;
+  return {
+    customerName,
+    designation,
+    companyName,
+    projectName,
+    customerAddress: addressLines.join('\n'),
+    poNumber,
+    invoiceNumber,
+    date,
+    items,
+  };
 }
 
 export default async function handler(req: IncomingMessage, res: ApiResponse) {
@@ -216,12 +247,9 @@ export default async function handler(req: IncomingMessage, res: ApiResponse) {
 
   // 1. Read process.env.GEMINI_API_KEY
   const apiKey = (process.env.GEMINI_API_KEY || '').trim();
-  if (!apiKey) {
-    return respond(res, 500, { error: 'GEMINI_API_KEY is not configured' });
-  }
 
-  // 2. Resolve model name: defaults to gemini-3.8-flash as specified
-  const model = (process.env.GEMINI_MODEL || 'gemini-3.8-flash').trim();
+  // 2. Resolve model name: defaults to gemini-2.5-flash
+  const model = (process.env.GEMINI_MODEL || 'gemini-2.5-flash').trim();
 
   try {
     // 3. Parse input body: accepts { text?: string, file?: { name, mimeType, base64 } }
@@ -281,114 +309,97 @@ export default async function handler(req: IncomingMessage, res: ApiResponse) {
       });
     }
 
-    // 4. Build Gemini request parts
-    const parts: Array<Record<string, unknown>> = [
-      { text: EXTRACTION_INSTRUCTION },
-    ];
-
-    if (text) {
-      parts.push({
-        text: `Input Document / Email Text:\n${text}`,
-      });
-    }
-
-    for (const file of files) {
-      // If it's a plain text file, decode base64 to text if possible or pass inline
-      if (file.mimeType.startsWith('text/')) {
-        try {
-          const decoded = Buffer.from(file.base64, 'base64').toString('utf-8');
-          parts.push({
-            text: `Attached Text File (${file.name || 'file'}):\n${decoded}`,
-          });
-          continue;
-        } catch {
-          // fallback to inline_data
-        }
-      }
-
-      // Standardize mime types for Gemini
-      let mimeType = file.mimeType;
-      if (mimeType === 'image/jpg') {
-        mimeType = 'image/jpeg';
-      }
-
-      parts.push({
-        inline_data: {
-          mime_type: mimeType,
-          data: file.base64,
-        },
-      });
-    }
-
-    // 5. Call Gemini REST API using model gemini-3.8-flash with retry
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
-
-    const geminiPayload = {
-      contents: [
-        {
-          role: 'user',
-          parts,
-        },
-      ],
-      generationConfig: {
-        responseMimeType: 'application/json',
-        temperature: 0.1,
-      },
-    };
-
-    const response = await callGeminiWithRetry(url, geminiPayload);
-
-    if (!response.ok) {
-      let errDetails = `HTTP ${response.status} ${response.statusText}`;
-      try {
-        const errJson = await response.json();
-        if (errJson?.error?.message) {
-          errDetails = errJson.error.message;
-        }
-      } catch {
-        // fallback to status text
-      }
-      return respond(res, response.status >= 400 && response.status < 600 ? response.status : 500, {
-        error: `Gemini API error: ${errDetails}`,
-      });
-    }
-
-    const geminiResponse = await response.json();
-    const candidateText =
-      geminiResponse?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-
-    if (!candidateText) {
-      return respond(res, 500, {
-        error: 'No response content returned by Gemini.',
-      });
-    }
-
-    // 6. Safe JSON parse, stripping markdown fences if present
-    let cleanedJsonText = candidateText.trim();
-    if (cleanedJsonText.startsWith('```json')) {
-      cleanedJsonText = cleanedJsonText.replace(/^```json\s*/, '').replace(/\s*```$/, '');
-    } else if (cleanedJsonText.startsWith('```')) {
-      cleanedJsonText = cleanedJsonText.replace(/^```\s*/, '').replace(/\s*```$/, '');
-    }
-
-    let parsed: Record<string, unknown> = {};
-    try {
-      parsed = JSON.parse(cleanedJsonText);
-    } catch {
-      return respond(res, 500, {
-        error: 'Failed to parse JSON response from Gemini.',
-        raw: candidateText,
-      });
-    }
-
-    // 7. Normalize parsed orders array
     let rawOrders: unknown[] = [];
-    if (Array.isArray(parsed.orders)) {
-      rawOrders = parsed.orders;
-    } else if (Array.isArray(parsed)) {
-      rawOrders = parsed;
-    } else if (parsed && typeof parsed === 'object') {
-      rawOrders = [parsed];
+
+    if (apiKey) {
+      // 4. Build Gemini request parts
+      const parts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> = [
+        { text: EXTRACTION_INSTRUCTION },
+      ];
+
+      if (text) {
+        parts.push({
+          text: `Input Document / Email Text:\n${text}`,
+        });
+      }
+
+      for (const file of files) {
+        if (file.mimeType.startsWith('text/')) {
+          try {
+            const decoded = Buffer.from(file.base64, 'base64').toString('utf-8');
+            parts.push({
+              text: `Attached Text File (${file.name || 'file'}):\n${decoded}`,
+            });
+            continue;
+          } catch {
+            // fallback to inlineData
+          }
+        }
+
+        let mimeType = file.mimeType;
+        if (mimeType === 'image/jpg') {
+          mimeType = 'image/jpeg';
+        }
+
+        parts.push({
+          inlineData: {
+            mimeType,
+            data: file.base64,
+          },
+        });
+      }
+
+      // 5. Call Gemini API via @google/genai SDK
+      const ai = new GoogleGenAI({ apiKey });
+      const response = await ai.models.generateContent({
+        model,
+        contents: parts as any,
+        config: {
+          responseMimeType: 'application/json',
+          temperature: 0.1,
+        },
+      });
+
+      const candidateText = response.text || '';
+      if (!candidateText) {
+        return respond(res, 500, {
+          error: 'No response content returned by Gemini.',
+        });
+      }
+
+      // 6. Safe JSON parse, stripping markdown fences if present
+      let cleanedJsonText = candidateText.trim();
+      if (cleanedJsonText.startsWith('```json')) {
+        cleanedJsonText = cleanedJsonText.replace(/^```json\s*/, '').replace(/\s*```$/, '');
+      } else if (cleanedJsonText.startsWith('```')) {
+        cleanedJsonText = cleanedJsonText.replace(/^```\s*/, '').replace(/\s*```$/, '');
+      }
+
+      let parsed: Record<string, unknown> = {};
+      try {
+        parsed = JSON.parse(cleanedJsonText);
+      } catch {
+        return respond(res, 500, {
+          error: 'Failed to parse JSON response from Gemini.',
+          raw: candidateText,
+        });
+      }
+
+      if (Array.isArray(parsed.orders)) {
+        rawOrders = parsed.orders;
+      } else if (Array.isArray(parsed)) {
+        rawOrders = parsed;
+      } else if (parsed && typeof parsed === 'object') {
+        rawOrders = [parsed];
+      }
+    } else if (text) {
+      // Graceful heuristic text extraction fallback when GEMINI_API_KEY is not configured
+      const fallbackOrder = heuristicExtractFromText(text);
+      rawOrders = [fallbackOrder];
+    } else {
+      return respond(res, 500, {
+        error: 'GEMINI_API_KEY is not configured for document and image processing',
+      });
     }
 
     const normalizedOrders: ParsedOrder[] = rawOrders.map((rawOrder: any) => {

@@ -55,15 +55,34 @@ export type ReferenceTypeOption =
   | 'customerName'
   | 'designation'
   | 'theManager';
-export type PoInvoiceTypeOption = 'PO' | 'Invoice';
+export type PoInvoiceTypeOption = 'PO' | 'Invoice' | 'PO_AND_INVOICE';
 export type NoteOption = 'withoutNote' | 'withNote';
 export type MultiOrderMode = 'single' | 'byProject' | 'combined';
+
+export type LetterSegmentId =
+  | 'date'
+  | 'recipientAddress'
+  | 'subject'
+  | 'salutation'
+  | 'introParagraph1'
+  | 'introParagraph2'
+  | 'itemsHeader'
+  | 'itemsTable'
+  | 'warrantyNote'
+  | 'warrantyTerms'
+  | 'closingSignature';
+
+export interface SegmentOffset {
+  x: number;
+  y: number;
+}
 
 export interface WarrantyFormData {
   letterType: WarrantyLetterType;
   date: string;
   customerAddress: string;
   poNumber?: string;
+  invoiceNumber?: string;
 
   // New features
   referenceType?: ReferenceTypeOption;
@@ -85,6 +104,9 @@ export interface WarrantyFormData {
 
   // Optional inline Live Edit Mode overrides for letter template wording
   wordingOverrides?: LetterWordingOverrides;
+
+  // Optional Canva-style per-segment X/Y position offsets (in canonical A4 preview px)
+  segmentOffsets?: Partial<Record<LetterSegmentId, SegmentOffset>>;
 
   // Backward compatibility fields
   itemSupplied?: string;

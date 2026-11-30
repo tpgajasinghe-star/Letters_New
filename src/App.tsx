@@ -10,6 +10,7 @@ import { WarrantyForm } from './components/WarrantyForm';
 import { CertificateSelectionPage } from './components/CertificateSelectionPage';
 import { FeatureBadges } from './components/FeatureBadges';
 import { WarrantyFormData } from './types';
+import { A4PagePlan } from './utils/a4Pagination';
 import { generateCleanWarrantyPdf } from './utils/cleanPdfGenerator';
 import { generateCleanWarrantyDocx } from './utils/docxGenerator';
 import { parseCustomerAddress } from './utils/templateParser';
@@ -19,7 +20,7 @@ export default function App() {
   const today = new Date().toISOString().split('T')[0];
 
   const [formData, setFormData] = useState<WarrantyFormData>({
-    letterType: 'declaration',
+    letterType: 'po_certificate',
     date: today,
     customerAddress: '',
     items: [
@@ -30,6 +31,8 @@ export default function App() {
       },
     ],
     poNumber: '',
+    invoiceNumber: '',
+    poInvoiceType: 'PO',
   });
 
   // viewMode: 'form' (screen 1) or 'preview' (screen 2)
@@ -70,9 +73,10 @@ export default function App() {
     setFormData((prev) => {
       const next: WarrantyFormData = { ...prev, ...newData };
 
-      // Reset custom template wording overrides if the user switches Letter Type
+      // Reset custom template wording overrides and segment offsets if the user switches Letter Type
       if (newData.letterType !== undefined && newData.letterType !== prev.letterType) {
         next.wordingOverrides = undefined;
+        next.segmentOffsets = undefined;
       } else if (
         newData.date !== undefined &&
         newData.date !== prev.date &&
@@ -116,13 +120,13 @@ export default function App() {
   };
 
   // PDF Download Handler (without header logo, watermark, stamp, signature)
-  const triggerDownloadPdf = async () => {
+  const triggerDownloadPdf = async (paginationPlan?: A4PagePlan[]) => {
     setIsGenerating(true);
 
     try {
       await new Promise((resolve) => setTimeout(resolve, 400));
 
-      const pdfBlob = await generateCleanWarrantyPdf(formData);
+      const pdfBlob = await generateCleanWarrantyPdf(formData, paginationPlan);
       const url = URL.createObjectURL(pdfBlob);
       setLastBlobUrl(url);
       setLastFormat('pdf');
