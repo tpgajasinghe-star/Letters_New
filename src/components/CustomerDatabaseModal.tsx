@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Database, RotateCcw, Search, X } from 'lucide-react';
+import { CheckSquare, Database, Layers2, RotateCcw, Search, Square, X } from 'lucide-react';
 import { CustomerRecord, IndexedCustomerRecord } from '../utils/customerSearch';
 
 interface CustomerDatabaseModalProps {
@@ -8,9 +8,12 @@ interface CustomerDatabaseModalProps {
   onClose: () => void;
   customers: IndexedCustomerRecord[];
   onSelectCustomer: (customer: IndexedCustomerRecord) => void;
+  onSelectMultipleOrders?: (records: CustomerRecord[]) => void;
   onRefreshDb: () => Promise<void> | void;
   isRefreshingDb: boolean;
 }
+
+const MAX_MULTI_SELECT_ORDERS = 20;
 
 export interface DerivedEmailReceivedDate {
   dateLine: string;
@@ -20,6 +23,7 @@ export interface DerivedEmailReceivedDate {
 }
 
 interface FlattenedDatabaseRow {
+  rowKey: string;
   row: CustomerRecord;
   parentIndexed: IndexedCustomerRecord;
   orderIndexInGroup: number;
@@ -192,11 +196,20 @@ export const CustomerDatabaseModal: React.FC<CustomerDatabaseModalProps> = ({
   onClose,
   customers,
   onSelectCustomer,
+  onSelectMultipleOrders,
   onRefreshDb,
   isRefreshingDb,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
+  const [checkedRowKeys, setCheckedRowKeys] = useState<string[]>([]);
   const searchInputRef = useRef<HTMLInputElement>(null);
+
+  // Reset multi-select ticks when modal opens/closes
+  useEffect(() => {
+    if (!isOpen) {
+      setCheckedRowKeys([]);
+    }
+  }, [isOpen]);
 
   // Close on Escape and lock page scroll while modal is open
   useEffect(() => {
@@ -227,6 +240,7 @@ export const CustomerDatabaseModal: React.FC<CustomerDatabaseModalProps> = ({
   // Flatten all grouped customer orders into individual Excel rows sorted newest-first by SNo descending
   const allRows: FlattenedDatabaseRow[] = useMemo(() => {
     const flat: FlattenedDatabaseRow[] = [];
+    let globalCounter = 0;
 
     for (const indexed of customers) {
       const orderList =
@@ -239,6 +253,7 @@ export const CustomerDatabaseModal: React.FC<CustomerDatabaseModalProps> = ({
         const rawAddress = (row.customerAddress || row.locationAddress || '').trim();
         const addressLines = formatAddressLines(rawAddress);
         const formattedItems = formatItemsLines(row);
+        const rowKey = `${snoText || 'r'}-${row.poNumber || ''}-${row.invoiceNumber || ''}-${row.mailGroupId || ''}-${globalCounter++}`;
 
         const searchableText = [
           snoText,
@@ -260,6 +275,7 @@ export const CustomerDatabaseModal: React.FC<CustomerDatabaseModalProps> = ({
           .toLowerCase();
 
         flat.push({
+          rowKey,
           row,
           parentIndexed: indexed,
           orderIndexInGroup: orderIdx,
@@ -315,6 +331,35 @@ export const CustomerDatabaseModal: React.FC<CustomerDatabaseModalProps> = ({
     onClose();
   };
 
+  const handleToggleRowCheckbox = (e: React.MouseEvent, rowKey: string) => {
+    e.stopPropagation();
+    setCheckedRowKeys((prev) => {
+      if (prev.includes(rowKey)) {
+        return prev.filter((k) => k !== rowKey);
+      }
+      if (prev.length >= MAX_MULTI_SELECT_ORDERS) {
+        return prev;
+      }
+      return [...prev, rowKey];
+    });
+  };
+
+  const handleLoadCheckedOrders = () => {
+    if (checkedRowKeys.length === 0) return;
+    const keySet = new Set(checkedRowKeys);
+    const selectedEntries = allRows.filter((r) => keySet.has(r.rowKey));
+    if (selectedEntries.length === 0) return;
+
+    if (onSelectMultipleOrders) {
+      onSelectMultipleOrders(selectedEntries.map((e) => e.row));
+    } else {
+      handleRowClick(selectedEntries[0]);
+      return;
+    }
+    setCheckedRowKeys([]);
+    onClose();
+  };
+
   return createPortal(
     <div
       className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-[2px] flex items-center justify-center p-2 sm:p-4 animate-fadeIn"
@@ -348,7 +393,7 @@ export const CustomerDatabaseModal: React.FC<CustomerDatabaseModalProps> = ({
                 </span>
               </div>
               <p className="text-xs text-slate-500 mt-0.5">
-                Click any row to load that customer into the letter form
+                Click any row to load that customer into the letter form, or tick checkboxes to combine multiple orders
               </p>
             </div>
           </div>
@@ -423,22 +468,29 @@ export const CustomerDatabaseModal: React.FC<CustomerDatabaseModalProps> = ({
           ) : (
             <table className="table-fixed w-full min-w-[1050px] lg:min-w-0 border-collapse text-[11.5px] leading-snug text-slate-800">
               <colgroup>
+                <col style={{ width: '2.5%' }} />
                 <col style={{ width: '3.5%' }} />
                 <col style={{ width: '7.5%' }} />
                 <col style={{ width: '7.5%' }} />
                 <col style={{ width: '6.5%' }} />
                 <col style={{ width: '9.5%' }} />
                 <col style={{ width: '9%' }} />
-                <col style={{ width: '11.5%' }} />
+                <col style={{ width: '11%' }} />
                 <col style={{ width: '5.5%' }} />
                 <col style={{ width: '8.5%' }} />
                 <col style={{ width: '6%' }} />
                 <col style={{ width: '9%' }} />
-                <col style={{ width: '16%' }} />
+                <col style={{ width: '14%' }} />
               </colgroup>
 
               <thead className="sticky top-0 z-10 bg-slate-100/95 backdrop-blur-xs text-[11px] font-bold text-slate-700 uppercase tracking-tight border-b border-slate-200 shadow-2xs">
                 <tr>
+                  <th
+                    className="px-1.5 py-2.5 text-center align-top border-r border-slate-200/70"
+                    title="Select multiple rows to combine into one letter (max 20)"
+                  >
+                    <span className="sr-only">Select</span>
+                  </th>
                   <th className="px-2 py-2.5 text-left align-top border-r border-slate-200/70">
                     SNo
                   </th>
@@ -490,13 +542,42 @@ export const CustomerDatabaseModal: React.FC<CustomerDatabaseModalProps> = ({
                   const mailGroupTooltip = row.mailGroupId?.trim()
                     ? `Mail Group ID: ${row.mailGroupId.trim()}`
                     : 'Mail Group ID: NA';
+                  const isChecked = checkedRowKeys.includes(entry.rowKey);
+                  const isAtLimit = !isChecked && checkedRowKeys.length >= MAX_MULTI_SELECT_ORDERS;
 
                   return (
                     <tr
-                      key={`${snoText || 'row'}-${row.mailGroupId || ''}-${idx}`}
+                      key={entry.rowKey}
                       onClick={() => handleRowClick(entry)}
-                      className="cursor-pointer even:bg-slate-50/45 hover:bg-blue-50/80 transition-colors group"
+                      className={`cursor-pointer transition-colors group ${
+                        isChecked
+                          ? 'bg-blue-50/90 hover:bg-blue-100/70'
+                          : 'even:bg-slate-50/45 hover:bg-blue-50/80'
+                      }`}
                     >
+                      {/* 0. Multi-select Checkbox */}
+                      <td
+                        onClick={(e) => handleToggleRowCheckbox(e, entry.rowKey)}
+                        className={`px-1.5 py-2 align-top text-center border-r border-slate-100 ${
+                          isAtLimit ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'
+                        }`}
+                        title={
+                          isAtLimit
+                            ? `Maximum ${MAX_MULTI_SELECT_ORDERS} orders can be combined`
+                            : isChecked
+                            ? 'Uncheck order'
+                            : 'Check order to include in Combined Letter'
+                        }
+                      >
+                        <span className="inline-flex items-center justify-center pt-0.5">
+                          {isChecked ? (
+                            <CheckSquare className="w-3.5 h-3.5 text-blue-600" />
+                          ) : (
+                            <Square className="w-3.5 h-3.5 text-slate-400 group-hover:text-blue-500" />
+                          )}
+                        </span>
+                      </td>
+
                       {/* 1. SNo */}
                       <td className="px-2 py-2 align-top whitespace-normal break-words font-bold text-slate-700 border-r border-slate-100 tabular-nums">
                         {snoText ? snoText : <NaText />}
@@ -612,6 +693,40 @@ export const CustomerDatabaseModal: React.FC<CustomerDatabaseModalProps> = ({
             </table>
           )}
         </div>
+
+        {/* Sticky Footer Action Bar when 1+ rows are checked */}
+        {checkedRowKeys.length > 0 && (
+          <div className="shrink-0 bg-blue-50/95 border-t border-blue-200 px-4 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 text-xs">
+              <span className="inline-flex items-center gap-1.5 font-bold text-blue-900">
+                <Layers2 className="w-4 h-4 text-blue-600 shrink-0" />
+                {checkedRowKeys.length}{' '}
+                {checkedRowKeys.length === 1 ? 'order' : 'orders'} selected
+                {checkedRowKeys.length >= MAX_MULTI_SELECT_ORDERS && (
+                  <span className="text-[11px] font-semibold text-amber-700 bg-amber-100/80 px-2 py-0.5 rounded-md ml-1">
+                    Max {MAX_MULTI_SELECT_ORDERS} reached
+                  </span>
+                )}
+              </span>
+              <button
+                type="button"
+                onClick={() => setCheckedRowKeys([])}
+                className="text-xs font-semibold text-slate-600 hover:text-slate-900 underline underline-offset-2 cursor-pointer"
+              >
+                Clear selection
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleLoadCheckedOrders}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-xl shadow-sm transition-colors cursor-pointer"
+            >
+              <Layers2 className="w-3.5 h-3.5" />
+              <span>Load Selected Orders ({checkedRowKeys.length})</span>
+            </button>
+          </div>
+        )}
       </div>
     </div>,
     document.body

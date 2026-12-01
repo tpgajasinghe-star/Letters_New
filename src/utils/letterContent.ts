@@ -184,16 +184,23 @@ export function resolveLetterContent(
   const docTypeLabel = isInvoiceOnly ? 'Invoice' : 'PO';
   const docNoLabel = isInvoiceOnly ? 'Invoice No.' : 'Purchase Order No.';
 
+  const dedupePreserveOrder = (list: string[]): string[] => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const item of list) {
+      const trimmed = item.trim();
+      if (!trimmed) continue;
+      const key = trimmed.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(trimmed);
+    }
+    return out;
+  };
+
   const parseRefList = (val?: string): string[] => {
     if (!val?.trim()) return [];
-    return Array.from(
-      new Set(
-        val
-          .split(/\s*(?:,|&)\s*/)
-          .map((s) => s.trim())
-          .filter(Boolean)
-      )
-    );
+    return dedupePreserveOrder(val.split(/\s*(?:,|&)\s*/));
   };
 
   const rawPoText = formData.poNumber?.trim() || '';
@@ -205,14 +212,14 @@ export function resolveLetterContent(
   const parsedPoList =
     rawPoText
       ? parseRefList(rawPoText)
-      : (formData.poNumber === undefined ? (formData.allPoNumbers || []).filter(Boolean) : []);
+      : (formData.poNumber === undefined ? dedupePreserveOrder(formData.allPoNumbers || []) : []);
   const parsedInvList =
     rawInvText
       ? parseRefList(rawInvText)
-      : (formData.invoiceNumber === undefined ? (formData.allInvoiceNumbers || []).filter(Boolean) : []);
+      : (formData.invoiceNumber === undefined ? dedupePreserveOrder(formData.allInvoiceNumbers || []) : []);
 
-  const poList = subjectRefMode === 'Invoice' ? [] : Array.from(new Set(parsedPoList));
-  const invList = subjectRefMode === 'PO' ? [] : Array.from(new Set(parsedInvList));
+  const poList = subjectRefMode === 'Invoice' ? [] : dedupePreserveOrder(parsedPoList);
+  const invList = subjectRefMode === 'PO' ? [] : dedupePreserveOrder(parsedInvList);
 
   const docNumberDisplay =
     subjectRefMode === 'Invoice'
