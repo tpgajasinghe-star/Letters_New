@@ -24,8 +24,6 @@ A simple, easy-to-remember technical guide for explaining this project in a tech
 
 **Architecture Name:** **Component-Based Architecture with Centralized State & Service/Utility Modules**
 
-> **Is this the right architecture name for this project?** **Yes — 100% accurate.**
-
 How the 3 layers work together in this repo:
 
 1. **Centralized State (`src/App.tsx`):**
@@ -64,7 +62,7 @@ How the 3 layers work together in this repo:
 
 ---
 
-## 4. Why Gemini API Is Used
+## 4. Gemini API
 
 - **Problem:** Customer POs, tax invoices, and emails come in messy formats (scanned PDFs, screenshots, tables, freeform text) where basic regex misses details.
 - **Where it runs:**
@@ -118,12 +116,3 @@ How the 3 layers work together in this repo:
 5. **Leading Zero Protection:** Excel parser reads formatted cell text (`cell.w`) before numeric values so codes like `0164` never become `164`.
 
 ---
-
-## 8. Quick Interview Q&A Cheat Sheet
-
-- **Q: How did you keep the Live Preview and downloaded PDF identical?**
-  - **A:** Both share the same A4 dimensions (`210mm × 297mm` / `794px × 1123px`) and page plan (`computeA4Pages` in `a4Pagination.ts`). Screen 2 measures real rendered heights offscreen, builds exact page slices (never cutting a table row in half), and passes those same page slices and Arrow-key `(x, y)` offsets directly to `jsPDF`.
-- **Q: Why use both Regex and Gemini?**
-  - **A:** Regex + Google Drive OCR is fast and free for clean, standard files. Gemini acts as the smart layer for messy layouts, screenshots, and multi-page PDFs—giving high accuracy without unnecessary API cost.
-- **Q: How are multi-attachment emails linked together?**
-  - **A:** Power Automate prefixes every file from the same email with `MAIL_YYYYMMDDHHmmss__` (UTC). Apps Script stores that as `Mail Group ID`, and the web app uses it both to group related orders automatically and to display the exact Sri Lanka time (`UTC+05:30`) when the email arrived.
